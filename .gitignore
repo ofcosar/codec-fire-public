@@ -221,3 +221,15 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Project data: kept in Google Drive, never in git
+data/
+codec-fire-data/
+*.mp4
+*.avi
+*.mkv
+*.zip
+*.hevc
+*.h265
+*.ivf
+*.266
