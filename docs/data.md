@@ -30,7 +30,8 @@ FIRESENSE MD5s (from the Zenodo record, 2026-12-14):
 2. Download the video pair zips `#1` to `#7` (or `#1-7 All Video Pairs.zip`, 13.61 GB). Start with `#6` (1 GB) to test the pipeline.
    Skip `#8 Original Resolution Frame Pairs.zip` (126 GB); it is extracted JPEG frames, not video.
 3. Also download `#10 Frame Pair Labels.txt` and `#11 README.txt` (small).
-4. Upload the zips to `MyDrive/codec-fire-data/raw/flame2/zips/` and the two text files to `raw/flame2/`.
+4. Upload the zips and the two text files to `MyDrive/codec-fire-data/raw/flame2/` (a `zips/` subfolder also works).
+   The pre-burn videos (#17, #18) are optional; the manifest labels them `negative` (filmed before ignition).
    On a slow link, the Google Drive desktop app is more reliable than the browser for multi-GB files.
 5. Run the FLAME 2 section of `notebooks/01_get_datasets.ipynb`.
 
