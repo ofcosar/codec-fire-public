@@ -1,0 +1,151 @@
+"""Synthetic tests for codecfire.encode (no real data needed).
+
+Run:  CODECFIRE_FFMPEG=/path/to/ffmpeg CODECFIRE_FFPROBE=/path/to/ffprobe python -m pytest -q tests
+Needs an FFmpeg with libx265, libvpx-vp9, libaom-av1, libsvtav1 and libvvenc; tests skip otherwise.
+"""
+import csv
+import subprocess
+from fractions import Fraction
+from pathlib import Path
+
+import pytest
+
+from codecfire import encode as E
+
+ALL = list(E.ENCODERS)
+
+
+def _has_encoders():
+    try:
+        out = subprocess.run([E.FFMPEG, '-hide_banner', '-encoders'], capture_output=True, text=True).stdout
+    except FileNotFoundError:
+        return False
+    return all(f' {e} ' in out for e in ALL)
+
+
+pytestmark = pytest.mark.skipif(not _has_encoders(), reason='ffmpeg with all five encoders not found')
+
+
+def lavfi(path, src, args):
+    subprocess.run([E.FFMPEG, '-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', src, *args, str(path)],
+                   check=True)
+
+
+@pytest.fixture(scope='module')
+def raw(tmp_path_factory):
+    """A fake raw/<dataset>/ tree with sources like the real ones (mpeg4 AVI, raw bgr24 AVI, odd fps)."""
+    root = tmp_path_factory.mktemp('raw')
+    d = root / 'synth'
+    (d / 'pos').mkdir(parents=True)
+    (d / 'neg').mkdir(parents=True)
+    # KMU-like: 320x240, 24 fps, MPEG-4 Part 2 AVI
+    lavfi(d / 'pos' / 'a.avi', 'testsrc2=size=320x240:rate=24:duration=3', ['-c:v', 'mpeg4', '-q:v', '3'])
+    # FIRESENSE-like: odd frame rate 4.7 fps, raw bgr24, size not a multiple of 8
+    lavfi(d / 'neg' / 'b.avi', 'testsrc2=size=300x236:rate=47/10:duration=4', ['-c:v', 'rawvideo', '-pix_fmt', 'bgr24'])
+    # NTSC-like 29.97 fps MJPEG, larger than 1080p (must be downscaled)
+    lavfi(d / 'pos' / 'c.avi', 'testsrc2=size=1600x1200:rate=30000/1001:duration=1', ['-c:v', 'mjpeg', '-q:v', '4'])
+    rows = [
+        {'dataset': 'synth', 'clip_id': 'a', 'rel_path': 'pos/a.avi', 'label': 'positive', 'subset': 's', 'error': ''},
+        {'dataset': 'synth', 'clip_id': 'b', 'rel_path': 'neg/b.avi', 'label': 'negative', 'subset': 's', 'error': ''},
+        {'dataset': 'synth', 'clip_id': 'c', 'rel_path': 'pos/c.avi', 'label': 'positive', 'subset': 's', 'error': ''},
+        {'dataset': 'synth', 'clip_id': 'x', 'rel_path': 'pos/x.avi', 'label': 'positive', 'subset': 's', 'error': 'bad'},
+    ]
+    return root, rows
+
+
+def test_target_size():
+    p = E.PROFILES['native1080']
+    assert E.target_size(320, 240, p) == (320, 240, 320, 240)
+    assert E.target_size(300, 236, p) == (300, 236, 296, 232)
+    assert E.target_size(3840, 2160, p) == (1920, 1080, 1920, 1080)
+    assert E.target_size(1600, 1200, p) == (1440, 1080, 1440, 1080)
+    assert E.target_size(640, 512, p) == (640, 512, 640, 512)
+
+
+def test_gop_frames():
+    assert E.gop_frames('24/1', 1.0) == 24
+    assert E.gop_frames('47/10', 1.0) == 5
+    assert E.gop_frames('30000/1001', 1.0) == 30
+
+
+def test_select_clips(raw):
+    _, rows = raw
+    assert [r['clip_id'] for r in E.select_clips(rows)] == ['a', 'b', 'c']
+    assert [r['clip_id'] for r in E.select_clips(rows, labels=['negative'])] == ['b']
+    assert len(E.select_clips(rows, limit=1)) == 1
+
+
+def test_normalise(raw, tmp_path):
+    root, _ = raw
+    p = E.PROFILES['native1080']
+    info = E.normalise(root / 'synth' / 'neg' / 'b.avi', tmp_path / 'b.mkv', p)
+    assert (info['width'], info['height'], info['fps']) == (296, 232, '47/10')
+    assert info['frames'] in (18, 19)          # 4 s at 4.7 fps
+    v = E.probe_video(tmp_path / 'b.mkv')
+    assert v['codec'] == 'ffv1' and v['pix_fmt'] == 'yuv420p'
+    info = E.normalise(root / 'synth' / 'pos' / 'c.avi', tmp_path / 'c.mkv', p, max_seconds=0.5)
+    assert (info['width'], info['height'], info['fps']) == (1440, 1080, '30000/1001')
+    assert info['frames'] == 15
+
+
+@pytest.mark.parametrize('enc', ALL)
+@pytest.mark.parametrize('rate', [('qp', 32), ('kbps', 150)])
+def test_low_delay(raw, tmp_path, enc, rate):
+    root, _ = raw
+    norm = tmp_path / 'a.mkv'
+    E.normalise(root / 'synth' / 'pos' / 'a.avi', norm, E.PROFILES['native1080'])
+    out = tmp_path / f'o{E.ENCODERS[enc]["ext"]}'
+    E.encode(norm, out, enc, 24, rate, '24/1')
+    chk = E.check_low_delay(out, E.ENCODERS[enc]['codec'], 24)
+    assert chk['packets'] == 72
+    assert chk['keyframes'] == 3 and chk['keyframes_ok'], chk
+    assert chk['low_delay_ok'], chk
+    ps = E.measure_psnr(out, norm)
+    assert float(ps['psnr_y']) > 25, ps
+
+
+def test_run_jobs_and_resume(raw, tmp_path):
+    root, rows = raw
+    clips = E.select_clips(rows)
+    kw = dict(dataset='synth', rows=clips, raw_root=root, out_root=tmp_path / 'encoded', scratch=tmp_path / 'scratch',
+              profile=E.PROFILES['native1080'], encoders=ALL, rate_mode='qp', levels=['L2', 'L4'], max_seconds=2)
+    s1 = E.run_jobs(**kw)
+    assert s1 == {'clips': 3, 'encoded': 30, 'skipped': 0, 'failed': 0, 'not_low_delay': 0}, s1
+    log = list(csv.DictReader(open(tmp_path / 'encoded' / 'native1080' / 'encode_log.csv')))
+    assert len(log) == 30
+    assert all(r['low_delay_ok'] == 'True' and r['frames_ok'] == 'True' for r in log)
+    assert {r['qp'] for r in log} == {'27', '37'}
+    for r in log:
+        assert (tmp_path / 'encoded' / 'native1080' / r['out_rel_path']).stat().st_size == int(r['bytes'])
+    # the normalised clips on scratch are removed after each clip
+    assert not list((tmp_path / 'scratch' / 'normalised').rglob('*.mkv'))
+    # second run: nothing to do
+    s2 = E.run_jobs(**kw)
+    assert s2['encoded'] == 0 and s2['skipped'] == 30
+    # a deleted output is redone
+    (tmp_path / 'encoded' / 'native1080' / log[0]['out_rel_path']).unlink()
+    s3 = E.run_jobs(**kw)
+    assert s3['encoded'] == 1 and s3['skipped'] == 29
+
+
+def test_bitrate_mode(raw, tmp_path):
+    root, rows = raw
+    s = E.run_jobs('synth', E.select_clips(rows, clip_ids=['a']), root, tmp_path / 'enc', tmp_path / 'scr',
+                   E.PROFILES['native1080'], ['libx265', 'libsvtav1'], rate_mode='bitrate', levels=['L1'])
+    assert s['encoded'] == 2 and s['failed'] == 0
+    log = list(csv.DictReader(open(tmp_path / 'enc' / 'native1080' / 'encode_log.csv')))
+    # L1 = 0.2 bpp at 320x240x24 = 368.64 -> 369 kbps
+    assert {r['target_kbps'] for r in log} == {'369'}
+
+
+def test_calibrate(raw, tmp_path):
+    root, _ = raw
+    norm = tmp_path / 'a.mkv'
+    info = E.normalise(root / 'synth' / 'pos' / 'a.avi', norm, E.PROFILES['native1080'])
+    res = E.calibrate_qp([{'path': norm, 'fps': info['fps'], 'frames': info['frames']}],
+                         ['libx265', 'libsvtav1'], tmp_path / 'cal', anchor_qps=[27, 37], log=lambda *a: None)
+    q = res['table']['libsvtav1']
+    assert len(q) == 2 and q[0] < q[1]
+    for qq, t in zip(q, res['target_kbps']):
+        got = res['details_kbps']['libsvtav1'][str(qq)]
+        assert 0.5 < got / t < 2.0

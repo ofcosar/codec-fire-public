@@ -9,7 +9,8 @@ MyDrive/codec-fire-data/
   raw/kmu/          KMU Fire & Smoke, downloaded by the notebook
   raw/mivia_fire/   MIVIA Fire, downloaded by the notebook (Google Drive link)
   raw/mivia_smoke/  MIVIA Smoke, downloaded by the notebook (Google Drive link)
-  encoded/          output of the encoder runs (later)
+  encoded/          output of notebooks/03_encode.ipynb, see encoding.md
+  tools/            FFmpeg build used for encoding (downloaded once by notebook 03)
   features/         compressed-domain features (later)
   manifests/        one CSV per dataset, written by the notebook
 ```

@@ -233,4 +233,7 @@ codec-fire-data/
 *.h265
 *.ivf
 *.266
+*.265
+*.webm
+*.y4m
 tools/hevc/build/
