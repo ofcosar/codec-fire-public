@@ -78,5 +78,22 @@ No source found so far answers these. The DataPort comment pages contain no ques
    videos only (exact result there, including dropped frames); the real-data output must be checked with the side-by-side
    pictures the notebook shows before any clip is cut.
 
+First run on the real data (2026-12-15): blocks 4-7 matched; blocks 1-3 stopped because some probes fell in stretches
+where the drone hovers (neighbouring frames look the same), so their offsets were arbitrary. The crop found for blocks
+1, 3-7 was the centred, full-height 5:4 part of the frame (1350x1080 at x=285 for 1080p, 2700x2160 at x=570 for 4K),
+the IR camera's aspect ratio; block 2's first estimate was slightly off. Changes made after that run:
+
+* a probe is used only when its match is clearly better (under half the error) than any match more than 5 frames away;
+  unreliable probes are listed, not used;
+* the crop is refined at full resolution before matching (a crop a few pixels off looks like a time shift while the
+  drone moves; in a synthetic test a 4-pixel error moved 460 of 560 frames by one), and for each block the best crop
+  of another block with the same video size is tried as well;
+* every map row says how it was found: `probe` (between two reliable probes with the same offset; nothing can be missing
+  there if frames are never repeated), `per-frame`, or `uncertain` (single-frame match not clear).
+
+Accuracy claim: on synthetic videos with hovering stretches and dropped frames the map is exact. On the real videos the
+claim is limited to what the notebook shows (reliable probes, row methods, side-by-side pictures); `uncertain` rows can
+be off by a few frames.
+
 Note: the labels describe the 254p crop, not the full video frame. Fire outside the crop is not covered by the labels;
 the crop found in Part 3 says which part of the video the labels describe.
