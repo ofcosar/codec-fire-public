@@ -35,7 +35,8 @@ FIRESENSE MD5s (from the Zenodo record, 2026-12-14):
    On a slow link, the Google Drive desktop app is more reliable than the browser for multi-GB files.
 5. Run the FLAME 2 section of `notebooks/01_get_datasets.ipynb`.
 
-The raw FLAME 2 videos are unlabeled; labels are per extracted frame. Mapping them back to video time is a later step.
+The raw FLAME 2 videos are unlabeled; labels are per extracted frame. The link between the two is not documented by the dataset;
+what is known and what is still assumed is in [`flame2_labels.md`](flame2_labels.md), checked with `notebooks/02_flame2_label_check.ipynb`.
 
 ## Manifest columns
 
