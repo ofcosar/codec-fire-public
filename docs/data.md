@@ -49,9 +49,21 @@ The datasets page lists:
 * **MIVIA Fire**: 31 videos, 14 with fire or smoke and 17 fire-free but hard (moving red objects, clouds, steam); real recordings and web videos. 984 MB.
 * **MIVIA Smoke**: 149 videos of about 15 min each, over 35 h, recorded at the University of Salerno in July 2012. 919 MB.
 
-Both downloads are Google Drive links with a resource key (they are in the notebook). Not yet checked: whether they still work, and whether the
-archives are zip or rar. If the download fails, open the link in a browser, download it, put it in `raw/mivia_fire/zips/` or `raw/mivia_smoke/zips/`,
-and re-run the cell. After the first download, write the MD5 the notebook prints here.
+Both downloads are Google Drive links with a resource key (in the notebook), fetched with `requests`. First download, 2026-12-15:
+
+| File | Size | MD5 | Archive |
+|---|---|---|---|
+| `mivia_fire.zip` | 1,032 MB | `f1b3ee8dd3db898bf15babe0c585b83b` | zip |
+| `mivia_smoke.zip` | 963 MB | `0d8c5ef6ae64de77f66fc4a934a7f38a` | zip |
+
+The zips also contain `__MACOSX/` metadata folders; the notebook deletes them and never indexes them.
+
+Labels (per clip):
+
+* **MIVIA Fire**: `fire1`–`fire14` positive, `fire15`–`fire31` negative. The split is from Table 1 of K. Muhammad et al., Neurocomputing 288 (2018) 30–42;
+  the MIVIA page only gives the counts (14 + 17). Some negatives contain smoke or red objects.
+* **MIVIA Smoke**: by folder. `SmokeAVI` (59) and `Smoke + Red reflection` (15) positive; `Clouds` (19), `Mountains` (51), `Red reflections` (1), `Sun` (4) negative.
+  74 positive, 75 negative. A 2024 Sensors paper ([PMC11280520](https://pmc.ncbi.nlm.nih.gov/articles/PMC11280520/)) reports 59 smoke and 70 no-smoke videos, probably a subset.
 
 Cite: P. Foggia, A. Saggese, M. Vento, "Real-time fire detection for video-surveillance applications using a combination of experts based on color, shape, and motion," IEEE TCSVT, 25(9), 2015;
 and R. Di Lascio, A. Greco, A. Saggese, M. Vento, "Improving fire detection reliability by a combination of videoanalytics," ICIAR 2014.
@@ -80,4 +92,4 @@ what is known and what is still assumed is in [`flame2_labels.md`](flame2_labels
 `dataset, clip_id, rel_path, label, subset, container, codec, profile, pix_fmt, width, height, fps, frames, duration_s, bitrate_kbps, size_bytes, md5, error`
 
 `rel_path` is relative to `raw/<dataset>/`. For FIRESENSE `subset` is flame/smoke; for FLAME 2 it is rgb/ir;
-for KMU it is flame/smoke/wildfire_smoke/fire_like; for MIVIA it is the top folder inside the archive.
+for KMU it is flame/smoke/wildfire_smoke/fire_like; for MIVIA Smoke it is the scene folder (SmokeAVI, Clouds, ...).
