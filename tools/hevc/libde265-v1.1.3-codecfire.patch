@@ -1,0 +1,307 @@
+diff --git a/libde265/cabac.h b/libde265/cabac.h
+index f98a372..1d50d7a 100644
+--- a/libde265/cabac.h
++++ b/libde265/cabac.h
+@@ -44,6 +44,12 @@ public:
+   uint8_t* bitstream_curr = nullptr;
+   uint8_t* bitstream_end = nullptr;
+ 
++  // codec-fire: read position of the arithmetic decoder in bits (offset is
++  // constant per substream, so only differences are meaningful).
++  int64_t dbg_bit_position() const {
++    return (int64_t)(bitstream_curr - bitstream_start) * 8 + bits_needed;
++  }
++
+ private:
+   uint32_t range = 0;
+   uint32_t value = 0;
+diff --git a/libde265/decctx.cc b/libde265/decctx.cc
+index 424b59c..bd6715b 100644
+--- a/libde265/decctx.cc
++++ b/libde265/decctx.cc
+@@ -582,6 +582,15 @@ de265_error decoder_context::read_slice_NAL(bitreader& reader, std::unique_ptr<N
+     // without bound.
+     this->img->add_slice_segment_header(shdr);
+ 
++    // codec-fire
++    if (shdr->first_slice_segment_in_pic_flag) {
++      this->img->dbg_decode_order = dbg_pic_counter++;
++    }
++    this->img->dbg_slice_nal_bytes += nal->size() + nal->num_skipped_bytes();
++    this->img->dbg_slice_header_bytes += headerLength;
++    this->img->dbg_num_slices++;
++    this->img->dbg_slice_type_mask |= (uint8_t)(1u << shdr->slice_type);
++
+     // The header is now owned by the image and stays alive at least until the
+     // image is released, so it is safe for a following dependent slice to copy
+     // from it. Only retained headers may become 'previous_slice_header'.
+diff --git a/libde265/decctx.h b/libde265/decctx.h
+index 80bc9d4..b920e7f 100644
+--- a/libde265/decctx.h
++++ b/libde265/decctx.h
+@@ -306,6 +306,8 @@ class base_context : public error_queue
+ class decoder_context : public base_context {
+  public:
+   decoder_context();
++
++  int dbg_pic_counter = 0; // codec-fire: pictures started, in decoding order
+   ~decoder_context();
+ 
+   de265_error start_thread_pool(int nThreads);
+diff --git a/libde265/image.cc b/libde265/image.cc
+index 6420592..b895bad 100644
+--- a/libde265/image.cc
++++ b/libde265/image.cc
+@@ -211,6 +211,10 @@ de265_error de265_image::alloc_image(int w,int h, enum de265_chroma c,
+ 
+   if (sps) { this->sps = sps; }
+ 
++  dbg_cus.clear(); dbg_pus.clear(); dbg_tus.clear();
++  dbg_slice_nal_bytes = 0; dbg_slice_header_bytes = 0; dbg_num_slices = 0;
++  dbg_slice_type_mask = 0; dbg_decode_order = -1; dbg_hash_status = 0;
++
+   release(); /* TODO: review code for efficient allocation when arrays are already
+                 allocated to the requested size. Without the release, the old image-data
+                 will not be freed. */
+diff --git a/libde265/image.h b/libde265/image.h
+index 8114250..8858955 100644
+--- a/libde265/image.h
++++ b/libde265/image.h
+@@ -32,6 +32,7 @@
+ #include <string.h>
+ #include <limits>
+ #include <memory>
++#include <vector>
+ #include <atomic>
+ 
+ #include "libde265/de265.h"
+@@ -198,6 +199,35 @@ struct CB_ref_info {
+ 
+ 
+ 
++// codec-fire: per-picture syntax records filled while a picture is parsed.
++struct de265_dbg_cu {
++  uint16_t x, y;
++  uint8_t  log2CbSize, ctDepth, predMode, partMode;
++  uint8_t  pcm, transquant_bypass;
++  int8_t   qpY;
++  uint8_t  intraLuma[4];   // luma intra mode per PB (NxN: 4, else [0]), 255 = n/a
++  uint8_t  intraChroma;    // derived chroma intra mode, 255 = n/a
++  uint32_t bits;           // arithmetic-decoder bits from CU start to CU end
++};
++
++struct de265_dbg_pu {
++  uint16_t x, y, w, h;
++  uint8_t  merge_flag;
++  uint8_t  predFlag[2];
++  int8_t   refIdx[2];
++  int16_t  mv[2][2];       // quarter-sample units
++  int32_t  refPOC[2];
++  uint8_t  refIsLongTerm[2];
++};
++
++struct de265_dbg_tu {
++  uint16_t x, y;
++  uint8_t  log2TrafoSize, cIdx, transform_skip;
++  uint16_t nCoeff;         // number of non-zero coefficient levels
++  uint32_t sumAbsLevel;    // sum of |TransCoeffLevel|
++  uint32_t bits;           // arithmetic-decoder bits spent in residual_coding()
++};
++
+ struct de265_image {
+   de265_image();
+   ~de265_image();
+@@ -435,6 +465,17 @@ public:
+                                               */
+   bool sei_hash_check_result = false;
+ 
++  // codec-fire records (cleared in alloc_image)
++  std::vector<de265_dbg_cu> dbg_cus;
++  std::vector<de265_dbg_pu> dbg_pus;
++  std::vector<de265_dbg_tu> dbg_tus;
++  uint32_t dbg_slice_nal_bytes = 0;   // sum over slice NALs incl. NAL header and emulation-prevention bytes, excl. start codes
++  uint32_t dbg_slice_header_bytes = 0;
++  uint32_t dbg_num_slices = 0;
++  uint8_t  dbg_slice_type_mask = 0;   // bit (1<<slice_type): B=0, P=1, I=2
++  int32_t  dbg_decode_order = -1;
++  uint8_t  dbg_hash_status = 0;       // SEI picture hash: 0 = not checked, 1 = match, 2 = mismatch
++
+   nal_header nal_hdr;
+ 
+   // --- multi core ---
+diff --git a/libde265/sei.cc b/libde265/sei.cc
+index 30ebbce..8afd0a4 100644
+--- a/libde265/sei.cc
++++ b/libde265/sei.cc
+@@ -273,7 +273,22 @@ static void compute_MD5(uint8_t* data,int w,int h,ptrdiff_t stride, uint8_t* res
+ }
+ 
+ 
++static de265_error process_sei_decoded_picture_hash_impl(const sei_message* sei, de265_image* img);
++
++// codec-fire: remember the result per picture, because read_slice_NAL()
++// drops the error code of decode_some() when it finishes a picture.
+ static de265_error process_sei_decoded_picture_hash(const sei_message* sei, de265_image* img)
++{
++  bool checked = img->PicOutputFlag;
++  de265_error err = process_sei_decoded_picture_hash_impl(sei, img);
++  if (checked) {
++    if (err == DE265_OK) { if (img->dbg_hash_status == 0) img->dbg_hash_status = 1; }
++    else                 { img->dbg_hash_status = 2; }
++  }
++  return err;
++}
++
++static de265_error process_sei_decoded_picture_hash_impl(const sei_message* sei, de265_image* img)
+ {
+   const sei_decoded_picture_hash* seihash = &sei->data.decoded_picture_hash;
+ 
+diff --git a/libde265/slice.cc b/libde265/slice.cc
+index e65bdbc..d9c3bb4 100644
+--- a/libde265/slice.cc
++++ b/libde265/slice.cc
+@@ -2940,10 +2940,43 @@ int check_CTB_available(const de265_image* img,
+ }
+ 
+ 
++static int residual_coding_impl(thread_context* tctx,
++                                int x0, int y0,
++                                int log2TrafoSize,
++                                int cIdx);
++
++// codec-fire: wrapper that records coefficient statistics and bits per TB
+ int residual_coding(thread_context* tctx,
+                     int x0, int y0, // position of TU in frame
+                     int log2TrafoSize,
+                     int cIdx)
++{
++  int64_t pos0 = tctx->cabac_decoder.dbg_bit_position();
++  int err = residual_coding_impl(tctx, x0, y0, log2TrafoSize, cIdx);
++  int64_t pos1 = tctx->cabac_decoder.dbg_bit_position();
++
++  de265_dbg_tu t;
++  t.x = (uint16_t)x0; t.y = (uint16_t)y0;
++  t.log2TrafoSize = (uint8_t)log2TrafoSize;
++  t.cIdx = (uint8_t)cIdx;
++  t.transform_skip = (uint8_t)tctx->transform_skip_flag[cIdx];
++  int n = tctx->nCoeff[cIdx];
++  uint32_t s = 0;
++  for (int i = 0; i < n; i++) {
++    int v = tctx->coeffList[cIdx][i];
++    s += (uint32_t)(v < 0 ? -v : v);
++  }
++  t.nCoeff = (uint16_t)n;
++  t.sumAbsLevel = s;
++  t.bits = (uint32_t)(pos1 - pos0);
++  tctx->img->dbg_tus.push_back(t);
++  return err;
++}
++
++static int residual_coding_impl(thread_context* tctx,
++                                int x0, int y0, // position of TU in frame
++                                int log2TrafoSize,
++                                int cIdx)
+ {
+   logtrace(LogSlice, "- residual_coding x0:%d y0:%d log2TrafoSize:%d cIdx:%d\n", x0, y0, log2TrafoSize, cIdx);
+ 
+@@ -4128,6 +4161,25 @@ void read_mvd_coding(thread_context* tctx,
+ }
+ 
+ 
++// codec-fire: record the final motion of a PB (after merge/AMVP derivation)
++static void dbg_record_pu(thread_context* tctx, int x0, int y0, int w, int h, int merge_flag)
++{
++  const PBMotion& m = tctx->img->get_mv_info(x0, y0);
++  const slice_segment_header* shdr = tctx->shdr;
++  de265_dbg_pu p;
++  p.x = (uint16_t)x0; p.y = (uint16_t)y0; p.w = (uint16_t)w; p.h = (uint16_t)h;
++  p.merge_flag = (uint8_t)merge_flag;
++  for (int l = 0; l < 2; l++) {
++    p.predFlag[l] = m.predFlag[l];
++    p.refIdx[l] = m.predFlag[l] ? m.refIdx[l] : -1;
++    p.mv[l][0] = m.predFlag[l] ? m.mv[l].x : 0;
++    p.mv[l][1] = m.predFlag[l] ? m.mv[l].y : 0;
++    p.refPOC[l] = m.predFlag[l] ? shdr->RefPicList_POC[l][m.refIdx[l]] : 0;
++    p.refIsLongTerm[l] = m.predFlag[l] ? shdr->LongTermRefPic[l][m.refIdx[l]] : 0;
++  }
++  tctx->img->dbg_pus.push_back(p);
++}
++
+ void read_prediction_unit_SKIP(thread_context* tctx,
+                                int x0, int y0,
+                                int nPbW, int nPbH)
+@@ -4232,6 +4284,8 @@ void read_prediction_unit(thread_context* tctx,
+ 
+   decode_prediction_unit(tctx->decctx, tctx->shdr, tctx->img, tctx->motion,
+                          xC, yC, xB, yB, nCS, nPbW, nPbH, partIdx);
++
++  dbg_record_pu(tctx, x0, y0, nPbW, nPbH, merge_flag);
+ }
+ 
+ 
+@@ -4339,10 +4393,56 @@ static const uint8_t map_chroma_422[35] = {
+   21, 22, 23, 23, 24, 24, 25, 25, 26, 27, 27, 28, 28, 29, 29, 30, 31
+ };
+ 
++static void read_coding_unit_impl(thread_context* tctx,
++                                  int x0, int y0,
++                                  int log2CbSize,
++                                  int ctDepth);
++
++// codec-fire: wrapper that records one CU after it has been parsed
+ void read_coding_unit(thread_context* tctx,
+                       int x0, int y0, // position of coding unit in frame
+                       int log2CbSize,
+                       int ctDepth)
++{
++  int64_t pos0 = tctx->cabac_decoder.dbg_bit_position();
++  read_coding_unit_impl(tctx, x0, y0, log2CbSize, ctDepth);
++  int64_t pos1 = tctx->cabac_decoder.dbg_bit_position();
++
++  de265_image* img = tctx->img;
++  de265_dbg_cu c;
++  c.x = (uint16_t)x0; c.y = (uint16_t)y0;
++  c.log2CbSize = (uint8_t)log2CbSize;
++  c.ctDepth = (uint8_t)ctDepth;
++  c.predMode = (uint8_t)img->get_pred_mode(x0, y0);
++  c.partMode = (uint8_t)img->get_PartMode(x0, y0);
++  c.pcm = (uint8_t)img->get_pcm_flag(x0, y0);
++  c.transquant_bypass = (uint8_t)img->get_cu_transquant_bypass(x0, y0);
++  c.qpY = (int8_t)img->get_QPY(x0, y0);
++  for (int i = 0; i < 4; i++) c.intraLuma[i] = 255;
++  c.intraChroma = 255;
++  if (c.predMode == MODE_INTRA && !c.pcm) {
++    int half = (1 << log2CbSize) / 2;
++    if (c.partMode == PART_NxN) {
++      c.intraLuma[0] = (uint8_t)img->get_IntraPredMode(x0, y0);
++      c.intraLuma[1] = (uint8_t)img->get_IntraPredMode(x0 + half, y0);
++      c.intraLuma[2] = (uint8_t)img->get_IntraPredMode(x0, y0 + half);
++      c.intraLuma[3] = (uint8_t)img->get_IntraPredMode(x0 + half, y0 + half);
++    }
++    else {
++      c.intraLuma[0] = (uint8_t)img->get_IntraPredMode(x0, y0);
++    }
++    if (img->get_sps().ChromaArrayType != CHROMA_MONO) {
++      c.intraChroma = (uint8_t)img->get_IntraPredModeC(x0, y0);
++    }
++  }
++  c.bits = (uint32_t)(pos1 - pos0);
++  img->dbg_cus.push_back(c);
++}
++
++static void read_coding_unit_impl(thread_context* tctx,
++                                  int x0, int y0, // position of coding unit in frame
++                                  int log2CbSize,
++                                  int ctDepth)
+ {
+   de265_image* img = tctx->img;
+   const seq_parameter_set& sps = img->get_sps();
+@@ -4404,6 +4504,8 @@ void read_coding_unit(thread_context* tctx,
+     int nCS_L = 1 << log2CbSize;
+     decode_prediction_unit(tctx->decctx, tctx->shdr, tctx->img, tctx->motion,
+                            x0, y0, 0, 0, nCS_L, nCS_L, nCS_L, 0);
++
++    dbg_record_pu(tctx, x0, y0, nCS_L, nCS_L, 1);
+   }
+   else /* not skipped */ {
+     if (shdr->slice_type != SLICE_TYPE_I) {
