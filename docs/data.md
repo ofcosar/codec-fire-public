@@ -21,8 +21,8 @@ MyDrive/codec-fire-data/
 | FIRESENSE | [Zenodo 836749](https://zenodo.org/records/836749) | CC BY 4.0 | 820 MB (2 zips) | notebook downloads it, checks MD5 |
 | FLAME 2 | [IEEE DataPort](https://ieee-dataport.org/open-access/flame-2-fire-detection-and-modeling-aerial-multi-spectral-image-dataset) | CC BY 4.0 | 13.6 GB (7 video-pair zips) | manual upload (needs free IEEE login) |
 | KMU Fire & Smoke | [KMU CVPR Lab](https://cvpr.kmu.ac.kr/Dataset/Dataset.htm) | academic research only (copyright KMU CVPR Lab) | 323 MB (4 zips), 38 clips | notebook downloads it, checks SHA-256 |
-| MIVIA Fire | [MIVIA datasets](https://mivia.unisa.it/datasets) | "Creative Commons" (version not stated) | 984 MB, 31 videos | notebook tries gdown; manual fallback |
-| MIVIA Smoke | [MIVIA datasets](https://mivia.unisa.it/datasets) | "Creative Commons" (version not stated) | 919 MB, 149 videos, about 35 h | notebook tries gdown; manual fallback |
+| MIVIA Fire | [MIVIA datasets](https://mivia.unisa.it/datasets) | "Creative Commons" (version not stated) | 984 MB, 31 videos | notebook downloads it (requests); manual fallback |
+| MIVIA Smoke | [MIVIA datasets](https://mivia.unisa.it/datasets) | "Creative Commons" (version not stated) | 919 MB, 149 videos, about 35 h | notebook downloads it (requests); manual fallback |
 | VisiFire | public page has only demo samples | to check | | ask Prof. Töreyin (ITÜ) |
 
 None of these files may be re-shared publicly. Keep `codec-fire-data` private and never commit data.
@@ -50,7 +50,7 @@ The datasets page lists:
 * **MIVIA Smoke**: 149 videos of about 15 min each, over 35 h, recorded at the University of Salerno in July 2012. 919 MB.
 
 Both downloads are Google Drive links with a resource key (they are in the notebook). Not yet checked: whether they still work, and whether the
-archives are zip or rar. If `gdown` fails, open the link in a browser, download it, put it in `raw/mivia_fire/zips/` or `raw/mivia_smoke/zips/`,
+archives are zip or rar. If the download fails, open the link in a browser, download it, put it in `raw/mivia_fire/zips/` or `raw/mivia_smoke/zips/`,
 and re-run the cell. After the first download, write the MD5 the notebook prints here.
 
 Cite: P. Foggia, A. Saggese, M. Vento, "Real-time fire detection for video-surveillance applications using a combination of experts based on color, shape, and motion," IEEE TCSVT, 25(9), 2015;
