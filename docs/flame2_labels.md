@@ -26,6 +26,22 @@ Sources (all read 2026-12-15):
 | V8 | So 2,678 RGB frames of the videos are not in the frame-pair set: 14,228 - 13,700 = **528** from videos #1-#2 and 41,901 - 39,751 = **2,150** from videos #3-#7. | V4, V7 (arithmetic) |
 | V9 | The labels file's first range is `1 13700 NN`: exactly as many frames as there are 4K frames (V4). | S3, V4 |
 
+## Evidence from the #9 zip file list (read 2026-12-15)
+
+The file list of `#9) 254p Frame Pairs.zip` (8.92 GB, Deflate) was read with HTTP range requests (about 10 MB) and 54
+single frames were fetched. Listing: `/mnt/project-files/flame2/zip9_254p_listing.csv` (project files, not in git).
+
+| # | Fact | How checked |
+|---|---|---|
+| Z1 | 53,451 RGB + 53,451 thermal JPEGs, 254x254, named `254p RGB Images/254p RGB Frame (n).jpg` and `254p Thermal Images/254p Thermal Frame (n).jpg`, n = 1 to 53,451 with none missing. Names carry **no video number**. | file list |
+| Z2 | The zip's file times jump (in both folders) between frames 8600/8601, 13700/13701, 25695/25696, 33929/33930, 41100/41101 and 46259/46260. | file list |
+| Z3 | At each of these six points the picture changes completely (different scene) in RGB and thermal; neighbouring frames elsewhere look the same. | frames viewed (sheets in `/mnt/project-files/flame2/`) |
+| Z4 | So frames 1-53,451 form 7 continuous blocks: 1-8600 (8,600), 8601-13700 (5,100), 13701-25695 (11,995), 25696-33929 (8,234), 33930-41100 (7,171), 41101-46259 (5,159), 46260-53451 (7,192). | Z2 + Z3 |
+
+**Hypothesis H1: block k comes from video #k.** It fits everything seen so far: blocks 1+2 = 13,700 = the 4K count (V4),
+and every block is shorter than its video, by 131 / 397 / 100 / 790 / 860 / 400 / 0 frames (block 7 has exactly video #7's
+7,192 frames). It is still a hypothesis until the frames are matched to the videos (Part 3 of the notebook).
+
 ## What is *not* known
 
 * Which label frame number belongs to which video, and to which frame inside it.
@@ -55,6 +71,12 @@ No source found so far answers these. The DataPort comment pages contain no ques
    folders inside `#9) 254p Frame Pairs.zip` (8.3 GB) and `#8) Original Resolution Frame Pairs.zip` (126 GB) may show which video each
    frame came from. The listing is saved to `manifests/` on Drive.
 
-If the file names do not identify the video, the next step is to match a sample of single frames (fetched one by one from the
-zip, a few MB each) against the video frames, which gives exact per-video offsets and drop positions. That step will be built
-only after the listing is seen.
+3. **Match frames to videos (Part 3).** Tests H1 and gives, for every 254p frame, the video frame it came from: it finds the
+   crop that became the 254x254 frame, aligns runs of 30 frames at the start, every 1,000 frames and the end of each block,
+   and places any missing frames between runs. It writes `manifests/flame2_frame_map_rgb.csv`, `flame2_alignment_rgb.json`
+   and, from the labels file, `flame2_video_segments_rgb.csv` (label ranges as video frame ranges). Tested on synthetic
+   videos only (exact result there, including dropped frames); the real-data output must be checked with the side-by-side
+   pictures the notebook shows before any clip is cut.
+
+Note: the labels describe the 254p crop, not the full video frame. Fire outside the crop is not covered by the labels;
+the crop found in Part 3 says which part of the video the labels describe.
