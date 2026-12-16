@@ -115,5 +115,11 @@ the drone hovers (start of block 1, parts of block 2); those rows are `uncertain
 The missing stretches come in round sizes (100, 285, 300, 400, 500 ...), which looks like whole segments removed by
 the dataset authors, not random drops; the reason is not documented.
 
+Side-by-side check of run 2 (start, middle and end of blocks 1-4, 6, 7): every pair shows the same picture.
+From `flame2_video_segments_rgb.csv`, the missing stretches in blocks 3 and 4 fall exactly on label-range boundaries
+(after `19803-19899 YN`: 100 frames; after `27184-27514 YN`: 285; after `31295-31509 YN`: 300), so the authors seem to have
+cut frames at some label changes. Block 6's 400 missing frames lie inside `41642-45279 YY`. When cutting clips, use the
+frame map row by row (or split at the gaps), not only a segment's start and end, because those spans include the gaps.
+
 Note: the labels describe the 254p crop, not the full video frame. Fire outside the crop is not covered by the labels;
 the crop found in Part 3 says which part of the video the labels describe.
