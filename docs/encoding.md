@@ -104,5 +104,6 @@ The notebook's cells were also run against a fake Drive folder with synthetic cl
 
 * `qp` or `bitrate` mode; QP anchor values.
 * Speed presets (table above).
-* Whether to cut long clips (MIVIA Smoke: 149 × ~15 min; FLAME 2) and how: the notebook has placeholder 60 s cuts for these two.
+* Whether to cut long clips (MIVIA Smoke: 149 × ~15 min) and how: the notebook has a placeholder 60 s cut. FLAME 2 is now encoded as labelled
+  clips (`flame2_clips`, see [`flame2_clips.md`](flame2_clips.md)), cut frame-exactly from the videos via the `start_frame`/`end_frame`/`crop_*` columns of its manifest.
 * Profile `native1080` vs `max720`, and whether FLAME 2 IR (640×512) is encoded at all.

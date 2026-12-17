@@ -125,3 +125,5 @@ frame map row by row (or split at the gaps), not only a segment's start and end,
 
 Note: the labels describe the 254p crop, not the full video frame. Fire outside the crop is not covered by the labels;
 the crop found in Part 3 says which part of the video the labels describe.
+
+Next step: the labelled clips are built from this map as described in [`flame2_clips.md`](flame2_clips.md).

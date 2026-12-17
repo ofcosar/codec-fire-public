@@ -111,13 +111,40 @@ def target_size(w: int, h: int, p: NormProfile) -> tuple[int, int, int, int]:
     return sw, sh, cw, ch
 
 
-def normalise(src, dst, profile: NormProfile, start_s: float = 0.0, max_seconds: float | None = None) -> dict:
-    """Decode `src` and write a lossless FFV1/MKV clip to `dst`. Returns what was done."""
+def normalise(src, dst, profile: NormProfile, start_s: float = 0.0, max_seconds: float | None = None,
+              frames: tuple[int, int] | None = None, crop: tuple[int, int, int, int] | None = None) -> dict:
+    """Decode `src` and write a lossless FFV1/MKV clip to `dst`. Returns what was done.
+
+    frames=(a, b): keep only decoded frames a..b (0-based, inclusive), counted exactly like
+    `select=eq(n,...)` in notebook 02, i.e. in display order from the first decoded frame. The whole
+    prefix is decoded (no seeking), so the cut is frame-exact whatever the GOP structure.
+    crop=(x, y, w, h): crop this region of the source picture first (before any downscaling).
+    """
     info = probe_video(src)
     fps = Fraction(profile.fps) if profile.fps else source_fps(info)
-    sw, sh, cw, ch = target_size(info['width'], info['height'], profile)
-    vf = [f'fps={fps.numerator}/{fps.denominator}']
-    if (sw, sh) != (info['width'], info['height']):
+    w0, h0 = info['width'], info['height']
+    vf = []
+    if frames is not None:
+        a, b = int(frames[0]), int(frames[1])
+        if a < 0 or b < a:
+            raise ValueError(f'bad frame range {frames}')
+        if start_s:
+            raise ValueError('use either frames or start_s, not both')
+        if max_seconds:     # test runs: keep only the first max_seconds of the range
+            b = min(b, a + max(1, int(round(max_seconds * fps))) - 1)
+        # trim counts frames as they leave the decoder; then make the timestamps exactly constant-rate,
+        # so the fps filter below can neither drop nor duplicate a frame
+        vf.append(f'trim=start_frame={a}:end_frame={b + 1}')
+        vf.append(f'setpts=N/({fps.numerator}/{fps.denominator})/TB')
+    vf.append(f'fps={fps.numerator}/{fps.denominator}')
+    if crop is not None:
+        x, y, cw0, ch0 = (int(v) for v in crop)
+        if x < 0 or y < 0 or x + cw0 > w0 or y + ch0 > h0:
+            raise ValueError(f'crop {crop} outside the {w0}x{h0} picture')
+        vf.append(f'crop={cw0}:{ch0}:{x}:{y}:exact=1')
+        w0, h0 = cw0, ch0
+    sw, sh, cw, ch = target_size(w0, h0, profile)
+    if (sw, sh) != (w0, h0):
         vf.append(f'scale={sw}:{sh}:flags=lanczos')
     if (cw, ch) != (sw, sh):
         vf.append(f'crop={cw}:{ch}:{(sw - cw) // 2}:{(sh - ch) // 2}')
@@ -127,21 +154,28 @@ def normalise(src, dst, profile: NormProfile, start_s: float = 0.0, max_seconds:
     if start_s:
         cmd += ['-ss', f'{start_s}']
     cmd += ['-i', src]
-    if max_seconds:
+    if max_seconds and frames is None:
         cmd += ['-t', f'{max_seconds}']
-    cmd += ['-map', '0:v:0', '-an', '-sn', '-dn', '-vf', vf, '-c:v', 'ffv1', '-level', '3', '-g', '1', dst]
+    cmd += ['-map', '0:v:0', '-an', '-sn', '-dn', '-vf', vf]
+    if frames is not None:
+        cmd += ['-frames:v', str(b - a + 1)]
+    cmd += ['-c:v', 'ffv1', '-level', '3', '-g', '1', dst]
     Path(dst).parent.mkdir(parents=True, exist_ok=True)
     r = run(cmd)
     if r.returncode:
         raise RuntimeError(f'normalise failed for {src}: {r.stderr.strip()[-2000:]}')
-    frames = count_packets(dst)
-    if frames == 0:
+    n_out = count_packets(dst)
+    if n_out == 0:
         raise RuntimeError(f'normalise produced no frames for {src}')
+    if frames is not None and n_out != b - a + 1:
+        raise RuntimeError(f'cut {src} frames {a}-{b}: got {n_out} frames, expected {b - a + 1} '
+                           f'(does the video have that many frames?)')
     return {
         'src_codec': info['codec'], 'src_w': info['width'], 'src_h': info['height'],
         'src_pix_fmt': info['pix_fmt'], 'src_fps': info['avg_frame_rate'],
-        'width': cw, 'height': ch, 'fps': f'{fps.numerator}/{fps.denominator}', 'frames': frames,
+        'width': cw, 'height': ch, 'fps': f'{fps.numerator}/{fps.denominator}', 'frames': n_out,
         'start_s': start_s, 'max_seconds': max_seconds or '', 'filter': vf,
+        'start_frame': a if frames is not None else '', 'end_frame': b if frames is not None else '',
     }
 
 
@@ -434,14 +468,19 @@ LOG_FIELDS = [
     'qp', 'target_kbps', 'out_rel_path', 'width', 'height', 'fps', 'frames', 'gop', 'start_s', 'max_seconds',
     'bytes', 'kbps', 'bpp', 'psnr_y', 'psnr_avg', 'encode_s', 'packets', 'keyframes', 'reorder_max',
     'hidden_frames', 'low_delay_ok', 'frames_ok', 'preset', 'ffmpeg_version', 'finished_utc', 'cmd',
+    'start_frame', 'end_frame',
 ]
 NORM_FIELDS = ['profile', 'dataset', 'clip_id', 'rel_path', 'src_codec', 'src_w', 'src_h', 'src_pix_fmt', 'src_fps',
-               'width', 'height', 'fps', 'frames', 'start_s', 'max_seconds', 'filter', 'normalise_s', 'finished_utc']
+               'width', 'height', 'fps', 'frames', 'start_s', 'max_seconds', 'filter', 'normalise_s', 'finished_utc',
+               'start_frame', 'end_frame']
 
 
 def append_row(path, fields, row):
     path = Path(path)
-    new = not path.exists()
+    new = not path.exists() or path.stat().st_size == 0
+    if not new:     # keep the columns of an existing log (written by an older version), so rows stay aligned
+        with open(path, newline='') as f:
+            fields = next(csv.reader(f), None) or fields
     with open(path, 'a', newline='') as f:
         w = csv.DictWriter(f, fieldnames=fields, extrasaction='ignore')
         if new:
@@ -505,7 +544,6 @@ def run_jobs(dataset: str, rows, raw_root, out_root, scratch, profile: NormProfi
     stats = {'clips': 0, 'encoded': 0, 'skipped': 0, 'failed': 0, 'not_low_delay': 0}
     for row in rows:
         rel = row['rel_path']
-        src = raw_root / dataset / rel
         slug = clip_slug(rel)
         stats['clips'] += 1
         norm = scratch / 'normalised' / profile.name / dataset / f'{slug}.mkv'
@@ -525,7 +563,7 @@ def run_jobs(dataset: str, rows, raw_root, out_root, scratch, profile: NormProfi
                 try:
                     if ninfo is None:
                         t0 = time.time()
-                        ninfo = normalise(src, norm, profile, start_s, max_seconds)
+                        ninfo = normalise_row(row, dataset, raw_root, norm, profile, start_s, max_seconds)
                         ninfo['normalise_s'] = round(time.time() - t0, 2)
                         append_row(norm_log, NORM_FIELDS, {**ninfo, 'profile': profile.name, 'dataset': dataset,
                                                            'clip_id': row.get('clip_id', ''), 'rel_path': rel,
@@ -546,6 +584,7 @@ def run_jobs(dataset: str, rows, raw_root, out_root, scratch, profile: NormProfi
                            'qp': rate[1] if rate[0] == 'qp' else '', 'target_kbps': rate[1] if rate[0] == 'kbps' else '',
                            'out_rel_path': out_rel, 'width': w, 'height': h, 'fps': fps, 'frames': frames, 'gop': gop,
                            'start_s': start_s, 'max_seconds': max_seconds or '', 'preset': presets[enc],
+                           'start_frame': ninfo.get('start_frame', ''), 'end_frame': ninfo.get('end_frame', ''),
                            'ffmpeg_version': ver, **e}
                     size = tmp.stat().st_size
                     secs = frames / float(Fraction(fps))
@@ -576,6 +615,32 @@ def run_jobs(dataset: str, rows, raw_root, out_root, scratch, profile: NormProfi
         if ninfo is not None and not keep_normalised and norm.exists():
             norm.unlink()
     return stats
+
+
+def source_path(row, dataset, raw_root) -> Path:
+    """Source video of a manifest row. Clip manifests (e.g. FLAME 2 labelled clips) point at a frame range of
+    another dataset's video through the columns src_dataset and src_rel_path."""
+    return Path(raw_root) / (row.get('src_dataset') or dataset) / (row.get('src_rel_path') or row['rel_path'])
+
+
+def normalise_row(row, dataset, raw_root, dst, profile: NormProfile, start_s: float = 0.0,
+                  max_seconds: float | None = None) -> dict:
+    """normalise() for one manifest row, applying its frame range and crop if it has them."""
+    cut = clip_cut(row)
+    src = source_path(row, dataset, raw_root)
+    if cut:
+        return normalise(src, dst, profile, max_seconds=max_seconds, frames=cut.get('frames'), crop=cut.get('crop'))
+    return normalise(src, dst, profile, start_s, max_seconds)
+
+
+def clip_cut(row) -> dict:
+    """Frame range / crop given in a manifest row (columns start_frame, end_frame, crop_x/y/w/h), if any."""
+    cut = {}
+    if str(row.get('start_frame', '')).strip() not in ('', 'None'):
+        cut['frames'] = (int(row['start_frame']), int(row['end_frame']))
+    if str(row.get('crop_w', '')).strip() not in ('', 'None'):
+        cut['crop'] = tuple(int(row[k]) for k in ('crop_x', 'crop_y', 'crop_w', 'crop_h'))
+    return cut
 
 
 def _levels_for(rate_mode, enc, row, qp_table, bpp_levels):
