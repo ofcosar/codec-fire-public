@@ -95,5 +95,31 @@ Accuracy claim: on synthetic videos with hovering stretches and dropped frames t
 claim is limited to what the notebook shows (reliable probes, row methods, side-by-side pictures); `uncertain` rows can
 be off by a few frames.
 
+Second real run (2026-12-15, RGB), from `manifests/flame2_alignment_rgb.json`. Offsets of reliable probes = video frame
+minus position in the block; a step up means frames are missing there:
+
+| Block (video) | Video frames used | Missing inside | Reliable probes | Offsets of reliable probes |
+|---|---|---|---|---|
+| 1 (#1, 8,731) | 100-8,699 | 0 | 13 / 19 | 100 throughout |
+| 2 (#2, 5,497) | 0-5,099 | 0 | 6 / 12 | 0 throughout |
+| 3 (#3, 12,095) | 0-12,094 | 100 | 25 / 25 | 0, then 100 |
+| 4 (#4, 9,024) | 0-8,818 | 585 | 18 / 18 | 0, 285, 585 |
+| 5 (#5, 8,031) | not mapped yet | (721 if the run is right) | 15 / 16 | 139, 240, 740 (one probe 739), 860 |
+| 6 (#6, 5,559) | 0-5,558 | 400 | 12 / 12 | 0, 400 |
+| 7 (#7, 7,192) | 0-7,191 | 0 | 16 / 16 | 0 throughout |
+
+Block 5 stopped because one probe (254p frame 38,430, ratio 0.471, close to the 0.5 limit) gave 739 between two clear
+probes giving 740. The notebook now sets aside the weaker probe of such a pair when the conflict is at most 2 frames, and
+logs it; a larger conflict still stops the block. All blocks fit H1 (block k = video k). Unreliable probes cluster where
+the drone hovers (start of block 1, parts of block 2); those rows are `uncertain`, and blocks 1-2 are all `NN` anyway.
+The missing stretches come in round sizes (100, 285, 300, 400, 500 ...), which looks like whole segments removed by
+the dataset authors, not random drops; the reason is not documented.
+
+Side-by-side check of run 2 (start, middle and end of blocks 1-4, 6, 7): every pair shows the same picture.
+From `flame2_video_segments_rgb.csv`, the missing stretches in blocks 3 and 4 fall exactly on label-range boundaries
+(after `19803-19899 YN`: 100 frames; after `27184-27514 YN`: 285; after `31295-31509 YN`: 300), so the authors seem to have
+cut frames at some label changes. Block 6's 400 missing frames lie inside `41642-45279 YY`. When cutting clips, use the
+frame map row by row (or split at the gaps), not only a segment's start and end, because those spans include the gaps.
+
 Note: the labels describe the 254p crop, not the full video frame. Fire outside the crop is not covered by the labels;
 the crop found in Part 3 says which part of the video the labels describe.
