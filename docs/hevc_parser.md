@@ -1,6 +1,6 @@
 # HEVC compressed-domain parser
 
-`codec_features` reads an HEVC bitstream (from libx265 or any other HEVC encoder) and writes, for every frame, the block syntax on a fixed grid that VP9, AV1 and VVC parsers will share later.
+`codec_features` reads an HEVC bitstream (from libx265 or any other HEVC encoder) and writes, for every frame, the block syntax on a fixed grid that the VP9, AV1 and VVC parsers share (see [codec_parsers.md](codec_parsers.md)).
 
 ```
 bash tools/hevc/build.sh                      # about 15 s; needs git, cmake, g++

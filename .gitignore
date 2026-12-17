@@ -237,3 +237,4 @@ codec-fire-data/
 *.webm
 *.y4m
 tools/hevc/build/
+tools/*/build/

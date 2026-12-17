@@ -1,0 +1,286 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 8292897..97ad631 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -479,6 +479,7 @@ set( VVDEC_LIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/source/Lib" )
+ 
+ add_subdirectory( "source/Lib/vvdec" )
+ add_subdirectory( "source/App/vvdecapp" )
++add_subdirectory( "source/App/vvc_dump" )   # codec-fire
+ 
+ # enable testing with ctest
+ enable_testing()
+diff --git a/source/App/vvc_dump/CMakeLists.txt b/source/App/vvc_dump/CMakeLists.txt
+new file mode 100644
+index 0000000..cbdf85f
+--- /dev/null
++++ b/source/App/vvc_dump/CMakeLists.txt
+@@ -0,0 +1,11 @@
++# codec-fire: vvc_dump (tools/vvc/vvc_dump.cpp is copied here by tools/vvc/build.sh).
++# It reads VVdeC's internal data structures, so it is compiled with the library's
++# include directories and compile definitions.
++set( EXE_NAME vvc_dump )
++add_executable( ${EXE_NAME} vvc_dump.cpp )
++target_include_directories( ${EXE_NAME} PRIVATE
++  ../../Lib ../../Lib/CommonLib ../../Lib/CommonLib/x86 ../../Lib/CommonLib/arm
++  ../../Lib/DecoderLib ../../Lib/vvdec ../../Lib/libmd5
++  ../../../include ${CMAKE_BINARY_DIR} )
++target_include_directories( ${EXE_NAME} SYSTEM PRIVATE ../../../thirdparty )
++target_link_libraries( ${EXE_NAME} Threads::Threads vvdec )
+diff --git a/source/Lib/CommonLib/BitStream.cpp b/source/Lib/CommonLib/BitStream.cpp
+index b43ee4d..c83e1ed 100644
+--- a/source/Lib/CommonLib/BitStream.cpp
++++ b/source/Lib/CommonLib/BitStream.cpp
+@@ -60,9 +60,7 @@ void InputBitstream::resetToStart()
+   m_fifo_idx      = 0;
+   m_num_held_bits = 0;
+   m_held_bits     = 0;
+-#if ENABLE_TRACING
+   m_numBitsRead   = 0;
+-#endif
+ }
+ 
+ /**
+@@ -78,9 +76,7 @@ uint32_t InputBitstream::peekBits( uint32_t uiNumberOfBits )
+   auto saved_fifo_idx      = m_fifo_idx;
+   auto saved_num_held_bits = m_num_held_bits;
+   auto saved_held_bits     = m_held_bits;
+-#if ENABLE_TRACING
+   auto saved_numBitsRead   = m_numBitsRead;
+-#endif
+ 
+   uint32_t num_bits_to_read = std::min(uiNumberOfBits, getNumBitsLeft());
+   uint32_t uiBits           = read( num_bits_to_read );
+@@ -89,18 +85,14 @@ uint32_t InputBitstream::peekBits( uint32_t uiNumberOfBits )
+   m_fifo_idx      = saved_fifo_idx;
+   m_num_held_bits = saved_num_held_bits;
+   m_held_bits     = saved_held_bits;
+-#if ENABLE_TRACING
+   m_numBitsRead   = saved_numBitsRead;
+-#endif
+   return uiBits;
+ }
+ 
+ 
+ uint32_t InputBitstream::read (uint32_t uiNumberOfBits)
+ {
+-#if ENABLE_TRACING
+   m_numBitsRead += uiNumberOfBits;
+-#endif
+ 
+   constexpr static uint64_t ONES = ~static_cast<uint64_t>( 0 );   // need to ensure 64 bits for the mask, because shift by 32 is UB for uin32_t
+ 
+diff --git a/source/Lib/CommonLib/BitStream.h b/source/Lib/CommonLib/BitStream.h
+index b118433..c854110 100644
+--- a/source/Lib/CommonLib/BitStream.h
++++ b/source/Lib/CommonLib/BitStream.h
+@@ -81,9 +81,7 @@ private:
+ 
+   bool m_zeroByteAdded = false;
+ 
+-#if ENABLE_TRACING
+-  uint32_t m_numBitsRead   = 0;
+-#endif
++  uint32_t m_numBitsRead   = 0;   // codec-fire: always counted
+ 
+ public:
+   /**
+@@ -102,9 +100,7 @@ public:
+   uint32_t       read    ( uint32_t uiNumberOfBits );
+   inline uint8_t readByte()
+   {
+-#if ENABLE_TRACING
+     m_numBitsRead += 8;
+-#endif
+ 
+     if( m_num_held_bits )
+     {
+@@ -125,9 +121,7 @@ public:
+   // Now, in order to speed up, readByteFlag will definitely read data, so it may cross the boundary
+   inline uint8_t readByteFlag( uint8_t flag )
+   {
+-#if ENABLE_TRACING
+     m_numBitsRead += (flag & 1) * 8;
+-#endif
+ 
+     if( m_num_held_bits )
+     {
+@@ -165,9 +159,7 @@ public:
+ 
+   inline uint8_t  getNumBitsUntilByteAligned() const { return m_num_held_bits & ( 0x7 ); }
+   inline uint32_t getNumBitsLeft()             const { return ( m_fifo_idx < m_fifo.size() ? 8 * ( (uint32_t) m_fifo.size() - m_fifo_idx ) : 0 ) + m_num_held_bits; }
+-#if ENABLE_TRACING
+   inline uint32_t getNumBitsRead()             const { return m_numBitsRead; }
+-#endif
+   uint32_t        readByteAlignment();
+   std::unique_ptr<InputBitstream> extractSubstream( uint32_t uiNumBits );   // Read the nominated number of bits, and return as a bitstream.
+ 
+diff --git a/source/Lib/DecoderLib/BinDecoder.cpp b/source/Lib/DecoderLib/BinDecoder.cpp
+index 087046c..c2bea6a 100644
+--- a/source/Lib/DecoderLib/BinDecoder.cpp
++++ b/source/Lib/DecoderLib/BinDecoder.cpp
+@@ -203,12 +203,10 @@ void BinDecoder::align()
+   m_Range = 256;
+ }
+ 
+-#if ENABLE_TRACING
+ unsigned int BinDecoder::getNumBitsRead() const
+ {
+   return m_Bitstream->getNumBitsRead() + m_bitsNeeded;
+ }
+-#endif   // ENABLE_TRACING
+ 
+ unsigned BinDecoder::decodeAlignedBinsEP( unsigned numBins )
+ {
+diff --git a/source/Lib/DecoderLib/BinDecoder.h b/source/Lib/DecoderLib/BinDecoder.h
+index 3e8a94a..e450d99 100644
+--- a/source/Lib/DecoderLib/BinDecoder.h
++++ b/source/Lib/DecoderLib/BinDecoder.h
+@@ -75,9 +75,7 @@ public:
+   unsigned          decodeRemAbsEP      ( unsigned goRicePar, unsigned cutoff, int maxLog2TrDynamicRange );
+   unsigned          decodeBinTrm        ();
+   void              align               ();
+-#if ENABLE_TRACING
+-  unsigned          getNumBitsRead() const;
+-#endif
++  unsigned          getNumBitsRead() const;   // codec-fire: always available
+ 
+ private:
+   unsigned          decodeAlignedBinsEP ( unsigned numBins  );
+diff --git a/source/Lib/DecoderLib/CABACReader.cpp b/source/Lib/DecoderLib/CABACReader.cpp
+index 3ef2a5a..6818827 100644
+--- a/source/Lib/DecoderLib/CABACReader.cpp
++++ b/source/Lib/DecoderLib/CABACReader.cpp
+@@ -53,10 +53,16 @@ POSSIBILITY OF SUCH DAMAGE.
+ #include "CommonLib/dtrace_next.h"
+ #include "CommonLib/Picture.h"
+ #include "CommonLib/TimeProfiler.h"
++#include "CodecFireHooks.h"
+ 
+ namespace vvdec
+ {
+ 
++codecfire_cu_hook_t       codecfire_cu_hook       = nullptr;
++codecfire_residual_hook_t codecfire_residual_hook = nullptr;
++codecfire_picture_hook_t  codecfire_picture_hook  = nullptr;
++void*                     codecfire_hook_ctx      = nullptr;
++
+ void CABACReader::initCtxModels( Slice& slice )
+ {
+   SliceType sliceType  = slice.getSliceType();
+@@ -596,7 +602,12 @@ bool CABACReader::coding_tree( CodingStructure& cs, Partitioner& partitioner, CU
+   cu.chromaQpAdj = cs.chromaQpAdj;  //NOTE: CU chroma QP adjustment can be changed by adjustment signaling at TU level
+ 
+   // coding unit
++  const unsigned codecfireBits0 = codecfire_cu_hook ? m_BinDecoder.getNumBitsRead() : 0;
+   bool isLastCtu = coding_unit( cu, partitioner, cuCtx );
++  if( codecfire_cu_hook )
++  {
++    codecfire_cu_hook( codecfire_hook_ctx, cu, m_BinDecoder.getNumBitsRead() - codecfireBits0 );
++  }
+   //recover cuCtx.qp to luma qp after decoding the chroma CU
+   if( pps.getUseDQP() && partitioner.isSepTree( cs ) && isChroma( cu.chType() ) )
+   {
+@@ -2369,12 +2380,19 @@ void CABACReader::residual_coding( TransformUnit& tu, ComponentID compID, CUCtx&
+   if( compID == COMPONENT_Cr && tu.jointCbCr == 3 )
+     return;
+ 
++  const unsigned codecfireBits0 = codecfire_residual_hook ? m_BinDecoder.getNumBitsRead() : 0;
++  int codecfireNnz = 0, codecfireSumAbs = 0;
++
+   // parse transform skip and explicit rdpcm mode
+   ts_flag( tu, compID );
+ 
+   if( tu.mtsIdx( compID ) == MTS_SKIP && !cu.slice->getTSResidualCodingDisabledFlag() )
+   {
+     residual_codingTS( tu, compID );
++    if( codecfire_residual_hook )
++    {
++      codecfire_residual_hook( codecfire_hook_ctx, tu, compID, -1, -1, 1, m_BinDecoder.getNumBitsRead() - codecfireBits0 );
++    }
+     return;
+   }
+ 
+@@ -2475,6 +2493,8 @@ void CABACReader::residual_coding( TransformUnit& tu, ComponentID compID, CUCtx&
+ 
+       int AbsCoeff            = depQuant ? ( coeff[blkPos] * (1 << 1) ) - ( ( ( int ) sub1Pattern ) & 1 ) : coeff[blkPos];
+       dstCff.at( posX, posY ) = ( signPattern & 1u ? -AbsCoeff : AbsCoeff );
++      codecfireNnz++;
++      codecfireSumAbs += AbsCoeff;
+     }
+   }
+ 
+@@ -2488,6 +2508,11 @@ void CABACReader::residual_coding( TransformUnit& tu, ComponentID compID, CUCtx&
+     tu.maxScanPosX[compID] = maxX - 1;
+     tu.maxScanPosY[compID] = maxY - 1;
+   }
++
++  if( codecfire_residual_hook )
++  {
++    codecfire_residual_hook( codecfire_hook_ctx, tu, compID, codecfireNnz, codecfireSumAbs, 0, m_BinDecoder.getNumBitsRead() - codecfireBits0 );
++  }
+ }
+ 
+ void CABACReader::ts_flag( TransformUnit& tu, ComponentID compID )
+diff --git a/source/Lib/DecoderLib/CodecFireHooks.h b/source/Lib/DecoderLib/CodecFireHooks.h
+new file mode 100644
+index 0000000..8c05dd3
+--- /dev/null
++++ b/source/Lib/DecoderLib/CodecFireHooks.h
+@@ -0,0 +1,32 @@
++/* codec-fire: hooks that copy parsed syntax out of VVdeC.
++
++   They are called from the threads that parse and reconstruct pictures, so
++   they are only safe with single-threaded decoding (threads = 0, parse delay
++   0), which is what tools/vvc/vvc_dump.cpp uses. NULL (the default) means no
++   hook.
++     cu hook:       after one coding unit was parsed; bits = CABAC bits read
++                    for it (coding_unit(), including its residuals)
++     residual hook: after residual_coding() of one transform block with
++                    cbf = 1; nnz / sum_abs = number and sum of |levels| of its
++                    non-zero coefficients (-1 for transform-skip blocks,
++                    whose levels are not counted); bits = CABAC bits read
++     picture hook:  once per picture, after it was reconstructed (loop
++                    filters done) and before its coding units are freed
++*/
++#pragma once
++
++namespace vvdec
++{
++struct CodingUnit;
++struct TransformUnit;
++class Picture;
++
++typedef void ( *codecfire_cu_hook_t )( void* ctx, const CodingUnit& cu, unsigned bits );
++typedef void ( *codecfire_residual_hook_t )( void* ctx, const TransformUnit& tu, int compID, int nnz, int sum_abs, int transform_skip, unsigned bits );
++typedef void ( *codecfire_picture_hook_t )( void* ctx, Picture& pic );
++
++extern codecfire_cu_hook_t       codecfire_cu_hook;
++extern codecfire_residual_hook_t codecfire_residual_hook;
++extern codecfire_picture_hook_t  codecfire_picture_hook;
++extern void*                     codecfire_hook_ctx;
++}   // namespace vvdec
+diff --git a/source/Lib/DecoderLib/DecLibRecon.cpp b/source/Lib/DecoderLib/DecLibRecon.cpp
+index b68e072..200d0e8 100644
+--- a/source/Lib/DecoderLib/DecLibRecon.cpp
++++ b/source/Lib/DecoderLib/DecLibRecon.cpp
+@@ -45,6 +45,7 @@ POSSIBILITY OF SUCH DAMAGE.
+ */
+ 
+ #include "DecLib.h"
++#include "CodecFireHooks.h"
+ 
+ #include "CommonLib/TrQuant.h"
+ #if ENABLE_SIMD_TCOEFF_OPS
+@@ -647,6 +648,11 @@ void DecLibRecon::decompressPicture( Picture* pcPic )
+         param->decLib->swapBufs( cs );
+       }
+ 
++      if( codecfire_picture_hook )
++      {
++        codecfire_picture_hook( codecfire_hook_ctx, *param->pic );
++      }
++
+       cs.deallocTempInternals();
+ 
+ #ifdef TRACE_ENABLE_ITT
