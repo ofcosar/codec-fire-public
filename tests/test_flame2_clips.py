@@ -208,3 +208,13 @@ def test_run_jobs_with_clip_rows(tmp_path):
     assert rec['out_rel_path'] == 'flame2_clips/libx265/L2/rgb__v1_00010-00069_YN.265'
     assert (rec['frames'], rec['width'], rec['height'], rec['start_frame'], rec['end_frame']) == ('60', '320', '240', '10', '69')
     assert (tmp_path / 'enc' / 'native1080' / rec['out_rel_path']).exists()
+
+
+def test_flame2_clips_same_size_after_normalising():
+    """4K and 1080p FLAME 2 clips end up the same size, so resolution is no label cue."""
+    for p in (E.PROFILES['native1080'], E.PROFILES['max720']):
+        a = E.target_size(2700, 2160, p)      # 4K videos #1-#2, cropped
+        b = E.target_size(1350, 1080, p)      # 1080p videos #3-#7 and pre-burn, cropped
+        assert a[2:] == b[2:]
+    assert E.target_size(2700, 2160, E.PROFILES['native1080'])[2:] == (1344, 1080)
+    assert E.target_size(1350, 1080, E.PROFILES['max720'])[2:] == (896, 720)

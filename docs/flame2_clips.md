@@ -61,7 +61,10 @@ the same code on the real videos: for one clip per video it compares the first a
   are not independent samples (same flight, seconds apart), so train/test splits should be **by video**.
 * **Confound in fire / no-fire.** In the labelled set, `NN` comes only from videos #1-#2 (4K source, a different flight); every frame of
   videos #3-#7 has fire. A fire/no-fire classifier trained on these could learn the source instead of the fire. The pre-burn videos
-  (1080p like videos #3-#7, no fire) may reduce this; the smoke task (`YY` vs `YN`) is not affected, since both labels occur in videos #3-#7.
+  (1080p like videos #3-#7, no fire) may reduce this. Picture size is no cue: after cropping and normalising, every FLAME 2 clip is
+  1344x1080 (`native1080`) or 896x720 (`max720`), 4K or not (tested). What can remain is that the 4K clips are downscaled by 2
+  and so look sharper and less noisy than native 1080p; `max720` downscales all of them (by 3 and by 1.5), which narrows but does
+  not remove that difference; the smoke task (`YY` vs `YN`) is not affected, since both labels occur in videos #3-#7.
 * **`uncertain` rows.** The clip manifest counts the frame-map rows marked `uncertain` in each clip (772 in video #1, all `NN`, and 329 in two
   label ranges of video #5). They can be a few frames off, which matters only at a clip's ends.
 * **IR.** Only RGB is cut. The IR videos would need their own frame map (notebook 02 with `KIND = 'Thermal'`).
