@@ -19,7 +19,7 @@ MyDrive/codec-fire-data/
 ```
 
 `<clip>` is the manifest's `rel_path` with `/` replaced by `__`. Bitstreams are elementary streams (Annex B for HEVC/VVC, IVF for VP9/AV1)
-because the parsers planned for feature extraction (HM or libde265, libaom `inspect`, VTM or vvdec, a patched FFmpeg VP9 decoder) read these.
+because the feature parsers read these (patched libde265, libvpx, libaom and VVdeC; see [codec_parsers.md](codec_parsers.md)).
 Raw `.265`/`.266` files do not reliably carry the frame rate, so take it from `encode_log.csv`.
 
 ## FFmpeg build

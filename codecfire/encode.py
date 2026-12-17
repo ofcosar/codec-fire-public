@@ -192,8 +192,8 @@ def count_packets(path) -> int:
 # Encoders
 # --------------------------------------------------------------------------------------------
 
-# Elementary-stream outputs, because the per-codec parsers planned for feature extraction
-# (HM/libde265, libaom inspect, VTM/vvdec, patched VP9 decoder) read these formats.
+# Elementary-stream outputs, because the feature parsers (codec_features: patched libde265,
+# libvpx, libaom, VVdeC) read these formats.
 ENCODERS = {
     'libx265':    {'codec': 'hevc', 'ext': '.265'},
     'libvpx-vp9': {'codec': 'vp9',  'ext': '.ivf'},

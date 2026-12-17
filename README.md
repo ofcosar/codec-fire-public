@@ -17,6 +17,8 @@ See [docs/flame2_clips.md](docs/flame2_clips.md).
 (low delay, same GOP) into `MyDrive/codec-fire-data/encoded/`. Code in [`codecfire/encode.py`](codecfire/encode.py), settings and reasons in
 [docs/encoding.md](docs/encoding.md). Tests (synthetic clips, need an FFmpeg with all five encoders): `python -m pytest tests`.
 
-## HEVC features
+## Compressed-domain features
 
-`codec_features/` reads HEVC bitstreams with a patched libde265 and puts CU sizes, prediction modes, motion vectors, QP and residual information on a shared 8x8 grid. Build with `bash tools/hevc/build.sh`, test with `python -m pytest tests -q`. See [docs/hevc_parser.md](docs/hevc_parser.md).
+`codec_features/` reads the encoded bitstreams with patched reference decoders (HEVC: libde265, VP9: libvpx, AV1: libaom, VVC: VVdeC) and puts block sizes, prediction modes, motion vectors, quantiser and residual information on a shared 8x8 grid.
+Build with `bash tools/<codec>/build.sh` (hevc, vp9, av1, vvc), test with `python -m pytest tests -q`.
+See [docs/hevc_parser.md](docs/hevc_parser.md) and [docs/codec_parsers.md](docs/codec_parsers.md).

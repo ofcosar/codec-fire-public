@@ -1,0 +1,179 @@
+diff --git a/vp9/decoder/vp9_decodeframe.c b/vp9/decoder/vp9_decodeframe.c
+index 9008e54..331ceb6 100644
+--- a/vp9/decoder/vp9_decodeframe.c
++++ b/vp9/decoder/vp9_decodeframe.c
+@@ -921,6 +921,7 @@ static void decode_block(TileWorkerData *twd, VP9Decoder *const pbi, int mi_row,
+   vpx_reader *r = &twd->bit_reader;
+   MACROBLOCKD *const xd = &twd->xd;
+ 
++  const int64_t codecfire_bits0 = codecfire_reader_tell(r);
+   MODE_INFO *mi = set_offsets(cm, xd, bsize, mi_row, mi_col, bw, bh, x_mis,
+                               y_mis, bwl, bhl);
+ 
+@@ -933,6 +934,7 @@ static void decode_block(TileWorkerData *twd, VP9Decoder *const pbi, int mi_row,
+   }
+ 
+   vp9_read_mode_info(twd, pbi, mi_row, mi_col, x_mis, y_mis);
++  const int codecfire_skip = mi->skip;
+ 
+   if (mi->skip) {
+     dec_reset_skip_context(xd);
+@@ -1023,6 +1025,11 @@ static void decode_block(TileWorkerData *twd, VP9Decoder *const pbi, int mi_row,
+ 
+   xd->corrupted |= vpx_reader_has_error(r);
+ 
++  if (codecfire_block_hook)
++    codecfire_block_hook(codecfire_hook_ctx, pbi, mi, mi_row, mi_col, bsize,
++                         codecfire_skip,
++                         (int)(codecfire_reader_tell(r) - codecfire_bits0));
++
+   if (cm->lf.filter_level) {
+     vp9_build_mask(cm, mi, mi_row, mi_col, bw, bh);
+   }
+diff --git a/vp9/decoder/vp9_decoder.c b/vp9/decoder/vp9_decoder.c
+index 1554361..d4f5a88 100644
+--- a/vp9/decoder/vp9_decoder.c
++++ b/vp9/decoder/vp9_decoder.c
+@@ -171,6 +171,11 @@ static void vp9_dec_free_mi(VP9_COMMON *cm) {
+   cm->mi_alloc_size = 0;
+ }
+ 
++codecfire_token_hook_t codecfire_token_hook = NULL;
++codecfire_block_hook_t codecfire_block_hook = NULL;
++codecfire_frame_hook_t codecfire_frame_hook = NULL;
++void *codecfire_hook_ctx = NULL;
++
+ VP9Decoder *vp9_decoder_create(BufferPool *const pool) {
+   VP9Decoder *volatile const pbi = vpx_memalign(32, sizeof(*pbi));
+   VP9_COMMON *volatile const cm = pbi ? &pbi->common : NULL;
+@@ -476,6 +481,8 @@ int vp9_receive_compressed_data(VP9Decoder *pbi, size_t size,
+   cm->error.setjmp = 1;
+   vp9_decode_frame(pbi, source, source + size, psource);
+ 
++  if (codecfire_frame_hook) codecfire_frame_hook(codecfire_hook_ctx, pbi, size);
++
+   swap_frame_buffers(pbi);
+ 
+   vpx_clear_system_state();
+diff --git a/vp9/decoder/vp9_decoder.h b/vp9/decoder/vp9_decoder.h
+index b3ee4ea..bf1f0d1 100644
+--- a/vp9/decoder/vp9_decoder.h
++++ b/vp9/decoder/vp9_decoder.h
+@@ -183,6 +183,39 @@ static INLINE void decrease_ref_count(int idx, RefCntBuffer *const frame_bufs,
+   }
+ }
+ 
++// codec-fire: hooks that copy parsed syntax out of the decoder. They are
++// called from the decoding thread and are only meant for single-threaded
++// decoding (threads = 1, row-mt off, no frame-parallel mode). NULL (the
++// default) means no hook.
++//   token hook: after the coefficients of one transform block were read
++//               (not called for blocks with skip = 1)
++//   block hook: after one block (mode info + coefficients) was parsed;
++//               skip is the parsed skip flag (the decoder may set mi->skip
++//               later for its loop filter)
++//   frame hook: after a frame was decoded, before the reference buffers
++//               are updated; bytes = size of the frame's data
++typedef void (*codecfire_token_hook_t)(void *ctx, const MACROBLOCKD *xd,
++                                       int plane, int row, int col,
++                                       int tx_size, int eob, int nnz,
++                                       int sum_abs, int bits);
++typedef void (*codecfire_block_hook_t)(void *ctx, const VP9Decoder *pbi,
++                                       const MODE_INFO *mi, int mi_row,
++                                       int mi_col, int bsize, int skip,
++                                       int bits);
++typedef void (*codecfire_frame_hook_t)(void *ctx, const VP9Decoder *pbi,
++                                       size_t bytes);
++extern codecfire_token_hook_t codecfire_token_hook;
++extern codecfire_block_hook_t codecfire_block_hook;
++extern codecfire_frame_hook_t codecfire_frame_hook;
++extern void *codecfire_hook_ctx;
++
++// bits read so far by a bool decoder (only differences are meaningful)
++static INLINE int64_t codecfire_reader_tell(const vpx_reader *r) {
++  int count = r->count;
++  if (count >= LOTS_OF_BITS / 2) count -= LOTS_OF_BITS;
++  return (int64_t)(intptr_t)r->buffer * 8 - count;
++}
++
+ #ifdef __cplusplus
+ }  // extern "C"
+ #endif
+diff --git a/vp9/decoder/vp9_detokenize.c b/vp9/decoder/vp9_detokenize.c
+index d957dc3..d9ed3b8 100644
+--- a/vp9/decoder/vp9_detokenize.c
++++ b/vp9/decoder/vp9_detokenize.c
+@@ -19,6 +19,10 @@
+ #endif
+ 
+ #include "vp9/decoder/vp9_detokenize.h"
++#include "vp9/decoder/vp9_decoder.h"
++
++// codec-fire: statistics of the last transform block read (single thread)
++static int codecfire_nnz, codecfire_sum_abs;
+ 
+ #define EOB_CONTEXT_NODE 0
+ #define ZERO_CONTEXT_NODE 1
+@@ -156,8 +160,11 @@ static int decode_coefs(const MACROBLOCKD *xd, PLANE_TYPE type,
+     eob_branch_count = counts->eob_branch[tx_size][type][ref];
+   }
+ 
++  codecfire_nnz = 0;
++  codecfire_sum_abs = 0;
+   while (c < max_eob) {
+     int val = -1;
++    int codecfire_level;
+     band = *band_translate++;
+     prob = coef_probs[band][ctx];
+     if (counts) ++eob_branch_count[band][ctx];
+@@ -213,6 +220,7 @@ static int decode_coefs(const MACROBLOCKD *xd, PLANE_TYPE type,
+                   read_coeff(r, vp9_cat1_prob, 1, &value, &count, &range);
+           }
+         }
++        codecfire_level = val;
+ #if CONFIG_VP9_HIGHBITDEPTH
+         // val may use 18-bits
+         v = (int)(((int64_t)val * dqv) >> dq_shift);
+@@ -222,18 +230,22 @@ static int decode_coefs(const MACROBLOCKD *xd, PLANE_TYPE type,
+       } else {
+         if (read_bool(r, p[1], &value, &count, &range)) {
+           token_cache[scan[c]] = 3;
+-          v = ((3 + read_bool(r, p[2], &value, &count, &range)) * dqv) >>
+-              dq_shift;
++          codecfire_level = 3 + read_bool(r, p[2], &value, &count, &range);
++          v = (codecfire_level * dqv) >> dq_shift;
+         } else {
+           token_cache[scan[c]] = 2;
++          codecfire_level = 2;
+           v = (2 * dqv) >> dq_shift;
+         }
+       }
+     } else {
+       INCREMENT_COUNT(ONE_TOKEN);
+       token_cache[scan[c]] = 1;
++      codecfire_level = 1;
+       v = dqv >> dq_shift;
+     }
++    codecfire_nnz++;
++    codecfire_sum_abs += codecfire_level;
+ #if CONFIG_COEFFICIENT_RANGE_CHECKING
+ #if CONFIG_VP9_HIGHBITDEPTH
+     dqcoeff[scan[c]] = highbd_check_range(
+@@ -284,6 +296,7 @@ int vp9_decode_block_tokens(TileWorkerData *twd, int plane, const ScanOrder *sc,
+   int ctx;
+   int ctx_shift_a = 0;
+   int ctx_shift_l = 0;
++  const int64_t codecfire_bits0 = codecfire_reader_tell(r);
+ 
+   switch (tx_size) {
+     case TX_4X4:
+@@ -329,5 +342,9 @@ int vp9_decode_block_tokens(TileWorkerData *twd, int plane, const ScanOrder *sc,
+       break;
+   }
+ 
++  if (codecfire_token_hook)
++    codecfire_token_hook(codecfire_hook_ctx, xd, plane, y, x, tx_size, eob,
++                         codecfire_nnz, codecfire_sum_abs,
++                         (int)(codecfire_reader_tell(r) - codecfire_bits0));
+   return eob;
+ }

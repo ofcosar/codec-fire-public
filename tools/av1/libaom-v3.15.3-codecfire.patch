@@ -1,0 +1,132 @@
+diff --git a/av1/decoder/decodeframe.c b/av1/decoder/decodeframe.c
+index b6ee3ac..e3dac21 100644
+--- a/av1/decoder/decodeframe.c
++++ b/av1/decoder/decodeframe.c
+@@ -1169,6 +1169,8 @@ static inline void parse_decode_block(AV1Decoder *const pbi,
+ #endif
+   DecoderCodingBlock *const dcb = &td->dcb;
+   MACROBLOCKD *const xd = &dcb->xd;
++  const uint32_t codecfire_bits0 =
++      codecfire_block_hook ? aom_reader_tell_frac(r) : 0;
+   decode_mbmi_block(pbi, dcb, mi_row, mi_col, r, partition, bsize);
+ 
+   av1_visit_palette(pbi, xd, r, av1_decode_palette_tokens);
+@@ -1219,6 +1221,9 @@ static inline void parse_decode_block(AV1Decoder *const pbi,
+   if (mbmi->skip_txfm) av1_reset_entropy_context(xd, bsize, num_planes);
+ 
+   decode_token_recon_block(pbi, td, r, bsize);
++  if (codecfire_block_hook)
++    codecfire_block_hook(codecfire_hook_ctx, xd, mi_row, mi_col, bsize,
++                         aom_reader_tell_frac(r) - codecfire_bits0);
+ #if CONFIG_COLLECT_COMPONENT_TIMING
+   end_timing(pbi, parse_decode_block_time);
+ #endif
+diff --git a/av1/decoder/decoder.c b/av1/decoder/decoder.c
+index 81a88b4..f5f0d33 100644
+--- a/av1/decoder/decoder.c
++++ b/av1/decoder/decoder.c
+@@ -87,6 +87,11 @@ static void dec_free_mi(CommonModeInfoParams *mi_params) {
+   mi_params->tx_type_map = NULL;
+ }
+ 
++codecfire_txb_hook_t codecfire_txb_hook = NULL;
++codecfire_block_hook_t codecfire_block_hook = NULL;
++codecfire_frame_hook_t codecfire_frame_hook = NULL;
++void *codecfire_hook_ctx = NULL;
++
+ AV1Decoder *av1_decoder_create(BufferPool *const pool) {
+   AV1Decoder *volatile const pbi = aom_memalign(32, sizeof(*pbi));
+   if (!pbi) return NULL;
+@@ -495,6 +500,10 @@ int av1_receive_compressed_data(AV1Decoder *pbi, size_t size,
+   cm->txb_count = 0;
+ #endif
+ 
++  if (codecfire_frame_hook)
++    codecfire_frame_hook(codecfire_hook_ctx, pbi, frame_decoded,
++                         (size_t)(*psource - source));
++
+   // Note: At this point, this function holds a reference to cm->cur_frame
+   // in the buffer pool. This reference is consumed by update_frame_buffers().
+   update_frame_buffers(pbi, frame_decoded);
+diff --git a/av1/decoder/decoder.h b/av1/decoder/decoder.h
+index 02ad429..7fc5977 100644
+--- a/av1/decoder/decoder.h
++++ b/av1/decoder/decoder.h
+@@ -530,6 +530,28 @@ static inline char const *get_frame_type_enum(int type) {
+ }
+ #endif
+ 
++// codec-fire: hooks that copy parsed syntax out of the decoder. They are
++// called from the decoding thread and are only meant for single-threaded
++// decoding (threads = 1, row-mt off). NULL (the default) means no hook.
++//   txb hook:   after the coefficients of one transform block were read
++//               (not called for blocks with skip_txfm = 1)
++//   block hook: after one coding block (mode info + coefficients) was parsed
++//   frame hook: after a frame was decoded, before the reference buffers
++//               are updated; bytes = size of the OBUs consumed for it
++typedef void (*codecfire_txb_hook_t)(void *ctx, const MACROBLOCKD *xd,
++                                     int plane, int blk_row, int blk_col,
++                                     int tx_size, int eob, int nnz,
++                                     int sum_abs, uint32_t bits_q3);
++typedef void (*codecfire_block_hook_t)(void *ctx, const MACROBLOCKD *xd,
++                                       int mi_row, int mi_col, int bsize,
++                                       uint32_t bits_q3);
++typedef void (*codecfire_frame_hook_t)(void *ctx, AV1Decoder *pbi,
++                                       int frame_decoded, size_t bytes);
++extern codecfire_txb_hook_t codecfire_txb_hook;
++extern codecfire_block_hook_t codecfire_block_hook;
++extern codecfire_frame_hook_t codecfire_frame_hook;
++extern void *codecfire_hook_ctx;
++
+ #ifdef __cplusplus
+ }  // extern "C"
+ #endif
+diff --git a/av1/decoder/decodetxb.c b/av1/decoder/decodetxb.c
+index e37f239..286bede 100644
+--- a/av1/decoder/decodetxb.c
++++ b/av1/decoder/decodetxb.c
+@@ -16,6 +16,10 @@
+ #include "av1/common/scan.h"
+ #include "av1/common/txb_common.h"
+ #include "av1/decoder/decodemv.h"
++#include "av1/decoder/decoder.h"
++
++// codec-fire: statistics of the last transform block read (single thread)
++static int codecfire_nnz, codecfire_sum_abs;
+ 
+ #define ACCT_STR __func__
+ 
+@@ -129,6 +133,8 @@ static uint8_t read_coeffs_txb(const AV1_COMMON *const cm,
+   int dc_val = 0;
+   uint8_t levels_buf[TX_PAD_2D];
+   uint8_t *const levels = set_levels(levels_buf, height);
++  codecfire_nnz = 0;
++  codecfire_sum_abs = 0;
+   const int all_zero = aom_read_symbol(
+       r, ec_ctx->txb_skip_cdf[txs_ctx][txb_ctx->txb_skip_ctx], 2, ACCT_STR);
+   eob_info *eob_data = dcb->eob_data[plane] + dcb->txb_offset[plane];
+@@ -298,6 +304,8 @@ static uint8_t read_coeffs_txb(const AV1_COMMON *const cm,
+       // Bitmasking to clamp level to valid range:
+       //   The valid range for 8/10/12 bit vdieo is at most 14/16/18 bit
+       level &= 0xfffff;
++      codecfire_nnz++;
++      codecfire_sum_abs += level;
+       cul_level += level;
+       tran_low_t dq_coeff;
+       // Bitmasking to clamp dq_coeff to valid range:
+@@ -342,8 +350,15 @@ void av1_read_coeffs_txb(const AV1_COMMON *const cm, DecoderCodingBlock *dcb,
+               pd->left_entropy_context + row, &txb_ctx);
+ 
+   assert(dcb->xd.error_info->setjmp);
++  const uint32_t codecfire_bits0 = codecfire_txb_hook ? aom_reader_tell_frac(r) : 0;
+   const uint8_t cul_level =
+       read_coeffs_txb(cm, dcb, r, row, col, plane, &txb_ctx, tx_size);
++  if (codecfire_txb_hook) {
++    const eob_info *cf_eob = dcb->eob_data[plane] + dcb->txb_offset[plane];
++    codecfire_txb_hook(codecfire_hook_ctx, xd, plane, row, col, tx_size,
++                       cf_eob->eob, codecfire_nnz, codecfire_sum_abs,
++                       aom_reader_tell_frac(r) - codecfire_bits0);
++  }
+   av1_set_entropy_contexts(xd, pd, plane, plane_bsize, tx_size, cul_level, col,
+                            row);
+ 

@@ -14,7 +14,7 @@ Grid definition (shared by every encoder):
   * Cells on the right/bottom edge that extend past the picture are
     normalised by the part of the cell that lies inside the picture.
 
-Channels: see COMMON_CHANNELS (every codec) and HEVC_CHANNELS (HEVC only).
+Channels: see COMMON_CHANNELS (every codec) and CODEC_CHANNELS (extras per codec).
 """
 
 from __future__ import annotations
@@ -47,6 +47,25 @@ HEVC_CHANNELS = {
     "res_bits": "CABAC bits of residual_coding() for luma+chroma TBs, spread by area",
     "n_coeff": "number of non-zero luma coefficients, spread by TB area",
     "sum_abs": "sum of |luma coefficient levels|, spread by TB area",
+}
+
+_BITS_COEFF = {
+    "cu_bits": "bits the decoder read for the coding blocks (mode info + residual), spread over each block by area",
+    "res_bits": "bits read for the residual of the transform blocks (luma + chroma), spread by area",
+    "n_coeff": "number of non-zero luma coefficients, spread by transform-block area",
+    "sum_abs": "sum of |luma coefficient levels|, spread by transform-block area",
+}
+
+# extra channels per codec (computed when extra=True); COMMON_CHANNELS come for every codec
+CODEC_CHANNELS = {
+    "hevc": HEVC_CHANNELS,
+    "vp9": {"rect_frac": "fraction covered by non-square coding blocks",
+            "compound_frac": "fraction covered by compound (two-reference) prediction blocks", **_BITS_COEFF},
+    "av1": {"rect_frac": "fraction covered by non-square coding blocks",
+            "compound_frac": "fraction covered by compound (two-reference) prediction blocks", **_BITS_COEFF},
+    "vvc": {"rect_frac": "fraction covered by non-square coding units",
+            "merge_frac": "fraction covered by prediction blocks in merge mode (skip CUs included)",
+            "affine_frac": "fraction covered by affine prediction blocks", **_BITS_COEFF},
 }
 
 
@@ -140,19 +159,42 @@ def rasterize(frame: Frame, cell: int = 8, extra: bool = True) -> Dict[str, np.n
     # one TB record exists only when the TB has coded coefficients (cbf = 1)
     out["coded_frac"] = _to_cells(P.paint(tidx, np.ones(len(tidx))), cell) / area
 
-    if extra and "ct_depth" in cu:  # HEVC-specific channels
-        out["ct_depth"], _ = mean_of(idx, bid, cu["ct_depth"])
-        out["nonsquare_frac"] = _to_cells(P.paint(idx, (cu["part_mode"][bid] != 0).astype(float)), cell) / area
-        merge = (pu["merge"] == 1).astype(float) if len(pu["x"]) else np.zeros(0)
-        out["merge_frac"] = _to_cells(P.paint(pidx, merge[pbid] if len(pbid) else np.zeros(0)), cell) / area
-        _, _, cn = P.units(cu)
-        out["cu_bits"] = _to_cells(P.paint(idx, (cu["bits"] / np.maximum(cn, 1))[bid]), cell)
-        aidx, abid, an = P.units(tu)
-        out["res_bits"] = _to_cells(P.paint(aidx, (tu["bits"] / np.maximum(an, 1))[abid]), cell)
-        out["n_coeff"] = _to_cells(P.paint(tidx, (luma["n_coeff"] / np.maximum(tn, 1))[tbid]), cell)
-        out["sum_abs"] = _to_cells(P.paint(tidx, (luma["sum_abs_level"] / np.maximum(tn, 1))[tbid]), cell)
+    if extra:
+        _extra_channels(out, P, cell, area, cu, idx, bid, pu, pidx, pbid, tu, luma, tidx, tbid, tn, mean_of)
 
     return {k: v.astype(np.float32) for k, v in out.items()}
+
+
+def _extra_channels(out, P, cell, area, cu, idx, bid, pu, pidx, pbid, tu, luma, tidx, tbid, tn, mean_of):
+    """Codec-specific channels: each is computed when the parser provides its columns."""
+    has_pu = len(pu["x"]) > 0
+
+    def frac(cond_idx, cond):
+        return _to_cells(P.paint(cond_idx, cond.astype(float)), cell) / area
+
+    if "ct_depth" in cu:                                     # HEVC
+        out["ct_depth"], _ = mean_of(idx, bid, cu["ct_depth"])
+    if "part_mode" in cu:                                    # HEVC
+        out["nonsquare_frac"] = frac(idx, cu["part_mode"][bid] != 0)
+    elif "rect" in cu:                                       # VP9, AV1, VVC
+        out["rect_frac"] = frac(idx, cu["rect"][bid] != 0)
+    if "merge" in pu:                                        # HEVC, VVC
+        merge = (pu["merge"] == 1) if has_pu else np.zeros(0, bool)
+        out["merge_frac"] = frac(pidx, merge[pbid] if len(pbid) else np.zeros(0, bool))
+    for col, name in (("compound", "compound_frac"), ("affine", "affine_frac")):
+        if col in pu:                                        # AV1/VP9 compound; VVC affine
+            v = (pu[col] == 1) if has_pu else np.zeros(0, bool)
+            out[name] = frac(pidx, v[pbid] if len(pbid) else np.zeros(0, bool))
+    if "bits" in cu:
+        _, _, cn = P.units(cu)
+        out["cu_bits"] = _to_cells(P.paint(idx, (cu["bits"] / np.maximum(cn, 1))[bid]), cell)
+    if "bits" in tu:
+        aidx, abid, an = P.units(tu)
+        out["res_bits"] = _to_cells(P.paint(aidx, (tu["bits"] / np.maximum(an, 1))[abid]), cell)
+    if "n_coeff" in tu:
+        out["n_coeff"] = _to_cells(P.paint(tidx, (luma["n_coeff"] / np.maximum(tn, 1))[tbid]), cell)
+    if "sum_abs_level" in tu:
+        out["sum_abs"] = _to_cells(P.paint(tidx, (luma["sum_abs_level"] / np.maximum(tn, 1))[tbid]), cell)
 
 
 def video_to_arrays(frames: Iterable[Frame], cell: int = 8, extra: bool = True,
