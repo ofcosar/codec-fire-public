@@ -97,7 +97,7 @@ These are results on synthetic test patterns only; they should be re-checked on 
 
 All on synthetic clips (FFmpeg `testsrc2`/`mandelbrot` patterns encoded as MPEG-4, raw BGR24 and MJPEG AVIs at 24, 4.7 and 29.97 fps, 300×236 to 1600×1200), in the cloud session, with
 FFmpeg `release/9.1` built from source with vvenc `7804c92` and SVT-AV1 `5fdf6b2` (the same commits as the BtbN build), but **x265 3.5, libvpx 1.14.0 and libaom 3.8.2 from Ubuntu 24.04**,
-which are older than the BtbN build. `tests/test_encode.py` (20 tests) checks sizes, frame rates, the low-delay checks for all five encoders in both rate modes, PSNR, resuming, and calibration.
+which are older than the BtbN build. `tests/test_encode.py` (22 tests) checks sizes, frame rates, the low-delay checks for all five encoders in both rate modes, PSNR, resuming, and calibration.
 The notebook's cells were also run against a fake Drive folder with synthetic clips (Colab-only cells skipped). Nothing was run in Colab or on real data.
 
 ## Open choices (yours)
@@ -125,3 +125,6 @@ So `START = 'middle'` takes the cut from the middle of the clip. This makes a wr
 `codecfire/runlog.py` (used by notebooks 03, 05 and 06) writes `codec-fire-data/runs/<notebook>_status.json` and a log file at every cell and every 5 minutes:
 state (`running`, `between_cells`, `failed`, `stopped`, `finished`), current cell, error, FAILED/CHECK lines and the last output. A `running` status that has not been updated for more than about 15 minutes means that Colab disconnected.
 Errors before the code is loaded (Drive mount, settings, GitHub token) are not recorded, and neither is anything after a disconnect. Running all cells again continues the work.
+
+**Crashing encoder.** On 2026-12-21 `libvvenc` died without a message in its third calibration pass in Colab (not reproduced with the same vvenc commit on 32 KMU clips; cause unknown).
+`encode` now retries a crash once, then once more with one thread, and reports the return codes. If the calibration still cannot measure a level, its quantiser is estimated from the measured ones, printed as a `WARNING` and listed under `estimated` in `qp_table.json`: such a level is not bitrate-matched by measurement, so say so when reporting it.

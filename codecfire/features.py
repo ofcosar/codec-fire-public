@@ -43,7 +43,7 @@ CHANNEL_STATS = ['mean', 'p95', 'tstd_mean', 'tstd_p95', 'tdiff_mean', 'tdiff_p9
 
 # motion and rate statistics of the whole window
 WINDOW_STATS = [
-    'mv_vy_mean',        # mean vertical motion of the cells that carry a vector (px/frame, + = down in the picture)
+    'mv_vy_mean',        # mean vertical motion of the content, cells that carry a vector (px/frame, + = down in the picture)
     'mv_coherence',      # |mean motion vector| / mean |motion vector| (1 = everything moves the same way)
     'mv_moving_frac',    # fraction of cells with |motion| > 0.5 px/frame (temporal mean)
     'mv_up_frac',        # fraction of cells moving upwards (temporal mean of vy < -0.25 px/frame)
@@ -92,8 +92,9 @@ def window_features(frames: List[Dict[str, np.ndarray]], bpp: List[float], chann
             else:
                 f[f'{c}__{name}_mean'], f[f'{c}__{name}_p95'] = mean, p95
 
-    vx = np.stack([fr['mv_x'] for fr in frames]).astype(np.float64)
-    vy = np.stack([fr['mv_y'] for fr in frames]).astype(np.float64)
+    # the parsers' vectors point from a block back to its match in the past, i.e. minus the motion of the content
+    vx = -np.stack([fr['mv_x'] for fr in frames]).astype(np.float64)
+    vy = -np.stack([fr['mv_y'] for fr in frames]).astype(np.float64)
     with np.errstate(invalid='ignore'), _quiet():
         mvx, mvy = np.nanmean(vx, axis=0), np.nanmean(vy, axis=0)       # per-cell temporal mean
     ok = np.isfinite(mvx) & np.isfinite(mvy)
