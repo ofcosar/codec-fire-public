@@ -49,6 +49,23 @@ different scales (QP vs qindex), so it mainly tells the classifier which encoder
   A bitstream whose parsed picture count differs from the encode log counts as failed.
 * Read the windows with `features.load_windows`, not directly: the files are only appended to, and it keeps only the rows of each bitstream's last successful extraction (`run_id`).
 
+## Per-picture summary (codecfire/sequences.py)
+
+The window table has lost the order of the pictures, which the Markov model and the temporal CNN need. The same parse therefore also writes
+`features/<profile>/sequences/<out_rel_path>.npz`, one file per bitstream, with every picture that lies in a window (**intra pictures included**, marked in `intra`):
+
+* `stats` (pictures × 50): for each of the 11 channels the mean, standard deviation and 95th percentile over the 8×8 cells; the share of the picture covered by coding
+  blocks of each area (`area_4` = 4×4 … `area_14` = 128×128); mean motion, coherence, moving and upward fractions; bits per luma sample.
+* `maps` (pictures × 8 × rows × cols): the channels `blk_log2, frac_intra, frac_skip, mv_frac, mv_x, mv_y, coded_frac, cu_bits` averaged (`cu_bits`: summed) over
+  **32×32-pixel regions**, stored in 8 bits. `sequences.decode_maps` turns them back into units. A 720p picture has 23×40 regions.
+* Motion is the motion of the content (minus the parsers' vectors), as in the window table.
+* `run_id` links the file to the window rows. `sequences.load` refuses a file from another extraction.
+
+A bitstream that has windows but no summary is parsed again. The window features do not change. The CPU time of the summary is logged as `summary_s` and is **not** part of `cpu_s`,
+so the parse-cost experiment does not count it.
+
+Measured on 10 s clips: about 0.4 MB and 1 s of CPU time per 720p bitstream (a mosaic of 12 KMU clips), 0.07 MB per 320×240 KMU clip.
+
 ## Speed
 
 Measured in a cloud session (one core per bitstream) on a synthetic 1344×1080, 30 fps clip with heavy temporal noise (worst case: many small blocks):

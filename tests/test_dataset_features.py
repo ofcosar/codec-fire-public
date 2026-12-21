@@ -22,6 +22,7 @@ from codecfire import baseline as B  # noqa: E402
 from codecfire import dataset as D  # noqa: E402
 from codecfire import encode as E  # noqa: E402
 from codecfire import features as F  # noqa: E402
+from codecfire import sequences as S  # noqa: E402
 
 W, H, FPS, SECONDS = 160, 128, 10, 4
 QP = {'libx265': 30, 'libvpx-vp9': 30, 'libaom-av1': 30, 'libsvtav1': 35, 'libvvenc': 32}
@@ -161,6 +162,58 @@ def test_reextract_and_leftovers(synth, tmp_path):
     # a truncated bitstream does not pass as complete
     rows[1].update(frames=FPS * SECONDS + 1, finished_utc='x')
     assert F.extract_all(rows[1:], d / 'encoded', tmp_path, **quiet)['failed'] == 1
+
+
+def test_sequences(synth):
+    d, log, _ = synth
+    w = F.load_windows(d / 'features', 'p')
+    for enc in ENCODERS:
+        for clip in ('clip00.mkv', 'clip01.mkv'):             # positive, negative
+            g = w[(w['encoder'] == enc) & (w['rel_path'] == clip)].sort_values('win')
+            q = S.load(d / 'features', 'p', g['out_rel_path'].iloc[0], g['run_id'].iloc[0])
+            assert q['frame'].tolist() == list(range(FPS * SECONDS))            # intra pictures are kept too
+            assert np.flatnonzero(q['intra']).tolist() == list(range(0, FPS * SECONDS, FPS))
+            assert q['maps'].shape == (FPS * SECONDS, len(S.MAP_CHANNELS), H // 32, W // 32)
+            st = pd.DataFrame(q['stats'], columns=S.STAT_NAMES)
+            assert np.isfinite(q['stats']).all()
+            assert np.allclose(st[[f'area_{a}' for a in S.AREA_LOG2]].sum(axis=1), 1, atol=1e-5)
+            # the same pictures and channels as the window table: means over the inter pictures of a window agree
+            inter = q['intra'] == 0
+            for k in range(SECONDS):
+                m = st[inter & (q['frame'] // FPS == k)]
+                for c in ('blk_log2', 'frac_skip', 'cu_bits', 'coded_frac'):
+                    assert np.isclose(m[f'{c}__mean'].mean(), g[f'{c}__mean'].iloc[k], rtol=1e-4), (enc, c, k)
+                assert np.isclose(m['bpp'].mean(), g['bpp_mean'].iloc[k], rtol=1e-4)
+            x = S.decode_maps(q['maps'])
+            i = {c: j for j, c in enumerate(S.MAP_CHANNELS)}
+            assert np.allclose(x[:, i['blk_log2']].mean((1, 2)), st['blk_log2__mean'], atol=0.03)
+            assert np.allclose(x[:, i['frac_skip']].mean((1, 2)), st['frac_skip__mean'], atol=0.01)
+            assert np.allclose(x[:, i['cu_bits']].mean((1, 2)), 16 * st['cu_bits__mean'], rtol=0.05, atol=1)
+
+
+def test_map_quantisation():
+    v = np.linspace(-12, 12, 97, dtype=np.float32).reshape(1, -1)
+    m = np.stack([S._quantise(c, v if c in ('mv_x', 'mv_y') else np.abs(v) / 12) for c in S.MAP_CHANNELS])[None]
+    x = S.decode_maps(m)[0]
+    for c, y in zip(S.MAP_CHANNELS, x):
+        ref = v if c in ('mv_x', 'mv_y') else np.abs(v) / 12
+        assert (np.abs(y - ref) <= 0.03 * (1 + np.abs(ref))).all(), c
+
+
+def test_missing_sequence_is_extracted_again(synth, tmp_path):
+    d, log, _ = synth
+    rows = log[log['encoder'] == ENCODERS[0]].head(2).to_dict('records')
+    quiet = dict(log=lambda *a: None)
+    F.extract_all(rows, d / 'encoded', tmp_path, sequences=False, **quiet)        # as notebook 05 did before
+    old = F.load_windows(tmp_path, 'p')
+    s = F.extract_all(rows, d / 'encoded', tmp_path, **quiet)
+    assert (s['done'], s['skipped']) == (2, 0)
+    new = F.load_windows(tmp_path, 'p')
+    names = F.feature_names()
+    assert np.array_equal(old[names], new[names])                 # the window features do not depend on the summary
+    assert F.extract_all(rows, d / 'encoded', tmp_path, **quiet)['skipped'] == 2
+    with pytest.raises(ValueError, match='another extraction'):
+        S.load(tmp_path, 'p', rows[0]['out_rel_path'], 'x')
 
 
 def _labelled(d, log, merge=True):

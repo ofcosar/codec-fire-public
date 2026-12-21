@@ -28,9 +28,11 @@ import time
 import uuid
 from fractions import Fraction
 from pathlib import Path
-from typing import Dict, Iterable, Iterator, List, Optional
+from typing import Callable, Dict, Iterable, Iterator, List, Optional
 
 import numpy as np
+
+from . import sequences as S
 
 # grid channels used for the window features; all four parsers provide them
 CHANNELS = ['blk_log2', 'frac_intra', 'frac_inter', 'frac_skip', 'mv_frac', 'mv_mag', 'coded_frac',
@@ -129,11 +131,12 @@ class _quiet:
 
 def windows_of_stream(frames: Iterable, fps, window_s: float = 1.0, hop_s: Optional[float] = None,
                       channels=CHANNELS, cell: int = 8,
-                      min_inter: int = 2) -> Iterator[Dict[str, float]]:
+                      min_inter: int = 2, on_frame: Optional[Callable] = None) -> Iterator[Dict[str, float]]:
     """Yield one feature dict per window from an iterator of codec_features Frame objects (display order).
 
     Frames outside every window are parsed (the decoder has to) but not rasterized, so a hop larger than
     the window makes extraction cheaper. Windows with fewer than `min_inter` inter pictures are skipped.
+    on_frame(frame, grid, intra) is called for every picture that lies in a window, intra pictures included.
     """
     from codec_features.grid import rasterize
 
@@ -162,9 +165,14 @@ def windows_of_stream(frames: Iterable, fps, window_s: float = 1.0, hop_s: Optio
                 yield row
             k, cur, cur_bpp = k_i, [], []
         last = i
-        if is_intra(fr.frame_type):
+        intra = is_intra(fr.frame_type)
+        if intra and on_frame is None:
             continue
         arr = rasterize(fr, cell=cell, extra=True)
+        if on_frame is not None:
+            on_frame(fr, arr, intra)
+        if intra:
+            continue
         cur.append(_frame_channels({c: arr[c] for c in need}, channels))
         cur_bpp.append(fr.coded_bytes * 8.0 / (fr.width * fr.height))
     row = finish()
@@ -180,9 +188,10 @@ def _row(k, start, win, n_inter, frames, bpp, channels):
 
 # ---------------------------------------------------------------- batch driver (used by notebook 05)
 
+# cpu_s leaves out summary_s, the CPU time of the per-picture summary (codecfire.sequences).
 # encoded_utc: finished_utc of the encode log row that was parsed. run_id: links a log row to its window rows.
 LOG_FIELDS = ['profile', 'dataset', 'encoder', 'level', 'out_rel_path', 'frames', 'windows', 'parse_s', 'cpu_s',
-              'window_s', 'hop_s', 'encoded_utc', 'run_id', 'error', 'finished_utc']
+              'summary_s', 'window_s', 'hop_s', 'encoded_utc', 'run_id', 'error', 'finished_utc']
 
 
 def _append(path: Path, fields, rows: List[dict]):
@@ -251,14 +260,22 @@ def _cpu_s() -> float:
     return a.ru_utime + a.ru_stime + b.ru_utime + b.ru_stime
 
 
-def _extract_one(r: dict, encoded_root, window_s, hop_s, channels, cell):
-    """Windows of one bitstream: (rows, error, wall seconds, CPU seconds). Runs in a worker process when
+def _extract_one(r: dict, encoded_root, window_s, hop_s, channels, cell, features_root=None, run_id=''):
+    """Windows of one bitstream: (rows, error, wall seconds, CPU seconds, CPU seconds of the summary).
+    With features_root, the per-picture summary is written there too. Runs in a worker process when
     workers > 1. Wall time then includes waiting for a shared core and for Drive; CPU time does not."""
     from codec_features import get_parser
 
     path = Path(encoded_root) / r['profile'] / r['out_rel_path']
     t0, c0 = time.time(), _cpu_s()
-    rows, err, seen = [], '', 0
+    rows, err, seen, extra_cpu = [], '', 0, 0.0
+    summary = S.Summary(cell) if features_root is not None else None
+
+    def on_frame(*a):
+        nonlocal extra_cpu
+        c = time.process_time()
+        summary.add(*a)
+        extra_cpu += time.process_time() - c
 
     def counted(frames):
         nonlocal seen
@@ -268,19 +285,24 @@ def _extract_one(r: dict, encoded_root, window_s, hop_s, channels, cell):
 
     try:
         parser = get_parser(r['encoder'])
-        for w in windows_of_stream(counted(parser.frames(str(path))), r['fps'], window_s, hop_s, channels, cell):
+        for w in windows_of_stream(counted(parser.frames(str(path))), r['fps'], window_s, hop_s, channels, cell,
+                                   on_frame=on_frame if summary else None):
             rows.append({**{k: r[k] for k in ID_FIELDS if k in r}, **w})
         if _text(r.get('frames')) and seen != int(r['frames']):
             raise RuntimeError(f'parsed {seen} pictures, the encode log says {int(r["frames"])}')
+        if summary and rows:
+            c = time.process_time()
+            summary.save(S.path_of(features_root, r['profile'], r['out_rel_path']), run_id)
+            extra_cpu += time.process_time() - c
     except Exception as ex:      # keep going; the bitstream is retried on the next run
         err = f'{type(ex).__name__}: {ex}'[:500]
         rows = []
-    return rows, err, round(time.time() - t0, 2), round(_cpu_s() - c0, 2)
+    return rows, err, round(time.time() - t0, 2), round(_cpu_s() - c0 - extra_cpu, 2), round(extra_cpu, 2)
 
 
 def extract_all(encode_log_rows: List[dict], encoded_root, features_root, window_s: float = 1.0,
                 hop_s: Optional[float] = None, channels=CHANNELS, cell: int = 8, workers: int = 1,
-                log=print) -> dict:
+                log=print, sequences: bool = True) -> dict:
     """Extract window features for every bitstream in the encode log rows. Resumable: bitstreams already in
     features/<profile>/feature_log.csv (without error) are skipped, unless they were encoded again since or were
     parsed with another window length or hop; those are extracted again (read the result with `load_windows`). `workers` > 1 parses that many bitstreams
@@ -288,6 +310,8 @@ def extract_all(encode_log_rows: List[dict], encoded_root, features_root, window
 
     Output: features/<profile>/windows__<encoder>__<level>.csv (one row per window) and feature_log.csv
     (one row per bitstream, with the parse time for the parse-cost experiment).
+    sequences=True also writes the per-picture summary of every bitstream (codecfire.sequences), from the same
+    parse; a bitstream with windows whose summary is missing is parsed again.
     """
     stats = {'done': 0, 'skipped': 0, 'failed': 0, 'windows': 0}
     done: Dict[str, dict] = {}
@@ -297,14 +321,18 @@ def extract_all(encode_log_rows: List[dict], encoded_root, features_root, window
         prof = r['profile']
         if prof not in done:
             done[prof] = read_feature_log(features_root, prof)
-        if _up_to_date(done[prof].get(r['out_rel_path']), r, window_s, hop_s or window_s):
+        d = done[prof].get(r['out_rel_path'])
+        if _up_to_date(d, r, window_s, hop_s or window_s) and not (
+                sequences and int(d['windows']) and not S.path_of(features_root, prof, r['out_rel_path']).exists()):
             stats['skipped'] += 1
         else:
             todo.append(r)
 
-    def record(r, rows, err, dt, cpu):
+    def args(r, run_id):
+        return (r, str(encoded_root), window_s, hop_s, channels, cell, str(features_root) if sequences else None, run_id)
+
+    def record(r, run_id, rows, err, dt, cpu, summary_s):
         prof = r['profile']
-        run_id = uuid.uuid4().hex[:12]
         rows = [{**w, 'run_id': run_id} for w in rows]
         flog = Path(features_root) / prof / 'feature_log.csv'
         flog.parent.mkdir(parents=True, exist_ok=True)
@@ -313,6 +341,7 @@ def extract_all(encode_log_rows: List[dict], encoded_root, features_root, window
         _append(flog, LOG_FIELDS, [{'profile': prof, 'dataset': r['dataset'], 'encoder': r['encoder'],
                                     'level': r['level'], 'out_rel_path': r['out_rel_path'],
                                     'frames': r.get('frames', ''), 'windows': len(rows), 'parse_s': dt, 'cpu_s': cpu,
+                                    'summary_s': summary_s,
                                     'window_s': window_s, 'hop_s': hop_s or window_s,
                                     'encoded_utc': _text(r.get('finished_utc')), 'run_id': run_id, 'error': err,
                                     'finished_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}])
@@ -324,13 +353,14 @@ def extract_all(encode_log_rows: List[dict], encoded_root, features_root, window
             stats['windows'] += len(rows)
             log(f'  {r["out_rel_path"]}: {len(rows)} windows, {dt} s')
 
+    ids = [uuid.uuid4().hex[:12] for _ in todo]
     if workers <= 1:
-        for r in todo:
-            record(r, *_extract_one(r, encoded_root, window_s, hop_s, channels, cell))
+        for r, run_id in zip(todo, ids):
+            record(r, run_id, *_extract_one(*args(r, run_id)))
     else:
         from concurrent.futures import ProcessPoolExecutor, as_completed
         with ProcessPoolExecutor(max_workers=workers) as ex:
-            futs = {ex.submit(_extract_one, r, str(encoded_root), window_s, hop_s, channels, cell): r for r in todo}
-            for fu in as_completed(futs):      # results are written by this process only, so no file races
-                record(futs[fu], *fu.result())
+            futs = {ex.submit(_extract_one, *args(r, run_id)): (r, run_id) for r, run_id in zip(todo, ids)}
+            for fu in as_completed(futs):      # tables are written by this process only, so no file races
+                record(*futs[fu], *fu.result())
     return stats
