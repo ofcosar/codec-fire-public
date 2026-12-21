@@ -15,7 +15,9 @@ ENC_LABEL = {'libx265': 'x265 (HEVC)', 'libvpx-vp9': 'libvpx (VP9)', 'libaom-av1
              'libsvtav1': 'SVT-AV1 (AV1)', 'libvvenc': 'VVenC (VVC)'}
 MODEL_LABEL = {'gauss_bayes': 'Gaussian Bayes', 'svm_linear': 'Linear SVM', 'svm_rbf': 'RBF SVM', 'mlp': 'MLP',
                'fusion_vote': 'Fusion (vote)', 'fusion_mean': 'Fusion (mean posterior)',
-               'svm_rbf+encnorm': 'RBF SVM + enc. norm.'}
+               'svm_rbf+encnorm': 'RBF SVM + enc. norm.', 'markov': 'Markov model', 'tcnn': 'Temporal CNN',
+               'tcnn+encnorm': 'Temporal CNN + enc. norm.', 'fusion_all_vote': 'Fusion of all six (vote)',
+               'fusion_all_mean': 'Fusion of all six (mean posterior)', 'cnn_pixel': 'Pixel CNN (decoded pictures)'}
 
 
 def _esc(s: str) -> str:
@@ -79,13 +81,15 @@ def cost_table(cost: pd.DataFrame) -> str:
                   'tab:cost', fmt='{:.0f}')
 
 
-def write_all(res_dir, tasks, levels) -> Dict[str, str]:
+def write_all(res_dir, tasks, levels, within: str = 'within_metrics.csv') -> Dict[str, str]:
+    """within: metrics file for the within-encoder tables ('all_metrics.csv' after notebook 07)."""
     res = Path(res_dir)
     out = res / 'tex'
     out.mkdir(parents=True, exist_ok=True)
     written = {}
-    mw = pd.read_csv(res / 'within_metrics.csv')
-    mc = pd.read_csv(res / 'cross_metrics.csv') if (res / 'cross_metrics.csv').exists() else None
+    mw = pd.read_csv(res / within)
+    cross = [pd.read_csv(res / n) for n in ('cross_metrics.csv', 'seq_cross_metrics.csv') if (res / n).exists()]
+    mc = pd.concat(cross, ignore_index=True) if cross else None
     sep = pd.read_csv(res / 'separability.csv') if (res / 'separability.csv').exists() else None
     for task in tasks:
         for lvl in levels:

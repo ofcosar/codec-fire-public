@@ -23,7 +23,7 @@ otherwise undo the balanced class weights when one class is rarer.
 
 **Fusion** over the four classifiers of one encoder: `fusion_vote` (majority vote, a tie counts as positive) and `fusion_mean` (mean posterior ≥ 0.5).
 
-**Not here yet:** the Markov model over block-partition symbols and the temporal CNN. Both need per-picture grids, which notebook 05 does not keep.
+The Markov model, the temporal CNN and the pixel CNN are in notebook 07 ([sequence_models.md](sequence_models.md)), on the same windows and folds.
 
 ## Experiments
 
