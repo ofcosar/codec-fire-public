@@ -35,3 +35,9 @@ saves grouped folds that every encoder and classifier reuses, runs the leakage c
 [`notebooks/06_classifiers_experiments.ipynb`](notebooks/06_classifiers_experiments.ipynb) runs Gaussian Bayes, linear and RBF SVMs, an MLP and their fusion
 on notebook 05's saved folds. It also runs the within- and cross-encoder experiments (with optional per-encoder normalisation), clip-level McNemar tests,
 separability (Fisher, Bhattacharyya) and the parse-cost table (`codecfire/experiments.py`). See [docs/experiments.md](docs/experiments.md).
+
+## Markov model, temporal CNN, pixel CNN
+
+[`notebooks/07_sequence_models.ipynb`](notebooks/07_sequence_models.ipynb) adds a Markov model over block-partition symbols and a small temporal CNN (both on notebook 05's per-picture
+summaries), a small pixel CNN on decoded pictures as the reference, their fusion with notebook 06's classifiers, and the paired tests between them (`codecfire/seqmodels.py`).
+Needs a GPU runtime for the pixel CNN. See [docs/sequence_models.md](docs/sequence_models.md).
