@@ -95,11 +95,30 @@ def test_targets_rules():
     t = D.targets('firesense', 'positive', 'flame')
     assert t['fire'] == 1.0 and np.isnan(t['smoke'])
     t = D.targets('kmu', 'negative', 'fire_like')
-    assert t == {'fire': 0.0, 'smoke': 0.0}
+    assert (t['fire'], t['smoke']) == (0.0, 0.0) and np.isnan(t['densesmoke'])
     t = D.targets('flame2_clips', 'YN')
-    assert (t['fire'], t['smoke']) == (1.0, 0.0)
+    assert (t['fire'], t['densesmoke']) == (1.0, 0.0) and np.isnan(t['smoke'])    # 'N' = smoke fills less than half
+    assert D.targets('flame2_clips', 'YY')['smoke'] == 1.0 and D.targets('flame2_clips', 'NN')['smoke'] == 0.0
     assert np.isnan(D.targets('mivia_fire', 'negative')['smoke'])     # negatives may contain smoke
     assert D.source_group('flame2_clips', 'rgb/x', {'video': 3}) == 'flame2/video3'
+
+
+def test_scene_groups():
+    a, b = 'videos/mivia_smoke/Clouds/3_2012-07-24_12-31-18.avi', 'videos/mivia_smoke/SmokeAVI/3_2012-07-19_08-12-32.avi'
+    assert D.source_group('mivia_smoke', a) == D.source_group('mivia_smoke', b)
+    assert D.source_group('mivia_smoke', a, mivia_smoke='day') == 'mivia_smoke/camera3/2012-07-24'
+    assert D.source_group('mivia_smoke', b, mivia_smoke='day') == 'mivia_smoke/camera3/2012-07-19'
+    yard = {D.source_group('kmu', f'flame/outdoor_{x}_CCD_001.avi') for x in ('daytime_10m_heptane', 'night_30m_gasoline')}
+    assert yard == {'kmu/outdoor_yard'}
+    assert D.source_group('kmu', 'flame/flame1.avi') == 'kmu/flame/flame1.avi'
+
+
+def test_mixed_cuts():
+    row = lambda name, limit, frames: {'dataset': 'd', 'out_rel_path': name, 'max_seconds': limit, 'frames': frames, 'fps': '30000/1001'}
+    log = pd.DataFrame([row('a', 10, 300), row('b', 10, 300), row('smoke_test', 5, 150), row('short', 5, 97)])
+    assert D.mixed_cuts(log)['out_rel_path'].tolist() == ['smoke_test']
+    assert D.mixed_cuts(log[log['max_seconds'] == 10]).empty
+    assert D.mixed_cuts(log.assign(max_seconds='')).empty          # whole clips
 
 
 def test_windows_cover_clip_and_skip_intra(synth):
@@ -119,6 +138,29 @@ def test_resume_skips_done(synth):
     d, log, _ = synth
     again = F.extract_all(log.to_dict('records'), d / 'encoded', d / 'features')
     assert again['done'] == 0 and again['skipped'] == len(log)
+
+
+def test_reextract_and_leftovers(synth, tmp_path):
+    d, log, _ = synth
+    rows = log[log['encoder'] == ENCODERS[0]].head(2).to_dict('records')
+    quiet = dict(log=lambda *a: None)
+    F.extract_all(rows, d / 'encoded', tmp_path, **quiet)
+    n = len(F.load_windows(tmp_path, 'p'))
+    # rows of a run that stopped before it was logged are ignored
+    path = F.windows_path(tmp_path, 'p', ENCODERS[0], 'L2')
+    pd.read_csv(path).head(3).assign(run_id='interrupted').to_csv(path, mode='a', header=False, index=False)
+    assert len(F.load_windows(tmp_path, 'p')) == n
+    # encoded again (new finished_utc): extracted again, old windows dropped
+    rows[0]['finished_utc'] = '2026-12-22T00:00:00Z'
+    s = F.extract_all(rows, d / 'encoded', tmp_path, **quiet)
+    assert (s['done'], s['skipped']) == (1, 1) and len(F.load_windows(tmp_path, 'p')) == n
+    # another hop for one bitstream only: refuse to mix
+    F.extract_all(rows[:1], d / 'encoded', tmp_path, hop_s=2.0, **quiet)
+    with pytest.raises(ValueError, match='hop'):
+        F.load_windows(tmp_path, 'p')
+    # a truncated bitstream does not pass as complete
+    rows[1].update(frames=FPS * SECONDS + 1, finished_utc='x')
+    assert F.extract_all(rows[1:], d / 'encoded', tmp_path, **quiet)['failed'] == 1
 
 
 def _labelled(d, log, merge=True):

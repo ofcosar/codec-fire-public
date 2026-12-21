@@ -18,11 +18,18 @@ fits the feature scaling (nested CV). The test fold is used only for the predict
 SVM posteriors come from Platt scaling (`CalibratedClassifierCV`, sigmoid, 3-fold) fitted on the training part only. That inner split is not
 grouped, so its probabilities can be a little overconfident. It never sees the test fold.
 
+Posteriors are converted to **equal class priors** before the 0.5 threshold (`equal_prior`). Platt scaling learns the class mix of the training windows and would
+otherwise undo the balanced class weights when one class is rarer.
+
 **Fusion** over the four classifiers of one encoder: `fusion_vote` (majority vote, a tie counts as positive) and `fusion_mean` (mean posterior ≥ 0.5).
 
 **Not here yet:** the Markov model over block-partition symbols and the temporal CNN. Both need per-picture grids, which notebook 05 does not keep.
 
 ## Experiments
+
+* **Same pictures for every encoder:** windows that some encoder of a level lacks are left out for all of them (`common_windows`; the notebook prints how many).
+* **Per dataset, and the dataset-only score:** the datasets differ in class mix, resolution and frame rate, so a classifier can score above 0.5 by recognising the
+  dataset. `dataset_only.csv` gives the balanced accuracy of a rule that knows only the dataset; `within_by_dataset.csv` splits the clip-level results by dataset.
 
 * **Within-encoder:** train and test on the same encoder and level.
 * **Cross-encoder:** train on encoder A, test on encoder B at the same level. The test fold is the same held-out fold, so the test pictures
@@ -34,15 +41,17 @@ grouped, so its probabilities can be a little overconfident. It never sees the t
 * **McNemar:** exact (binomial) McNemar tests between encoders (same classifier) and between classifiers (same encoder). The default is clip level,
   with a clip's decision = its mean posterior, because the windows of one clip are not independent. Holm correction within each family.
   Window-level tests are available (`unit='window'`), but their p-values are optimistic.
+* **Group-level test:** clips of one scene are not independent either (FLAME 2: 29 clips from 9 videos). `p_group` is an exact sign-flip permutation test with the group as
+  the unit, and conclusions should rest on `p_group_holm`. If the two sides differ in only m groups, p cannot go below 2/2^m: at least 6 differing groups are needed for p < 0.05, more after Holm.
 * **Separability:** per feature, the Fisher ratio (m₁ − m₀)² / (v₁ + v₀) and the 1-D Gaussian Bhattacharyya distance. For the whole standardised vector,
   the multivariate Gaussian Bhattacharyya distance (covariance ridge 0.1), the Bhattacharyya bound on the Bayes error, and the Fisher criterion of the LDA
   direction. These are descriptive, computed on all windows of a table.
-* **Parse cost:** ms per picture per encoder from notebook 05's `feature_log.csv` (dump tool + grid + statistics). With `HOP_S` > `WINDOW_S`, only
+* **Parse cost:** CPU ms per picture per encoder from `cpu_s` in notebook 05's `feature_log.csv` (dump tool + grid + statistics). Wall time (`parse_s`) also counts waiting for a shared core and for Drive. With `HOP_S` > `WINDOW_S`, only
   windowed pictures are put on the grid, so report the `hop_s` with the numbers.
 
 ## Outputs (`results/<profile>/`)
 
-`within_predictions.csv.gz`, `within_metrics.csv`, `cross_predictions.csv.gz`, `cross_metrics.csv`, `mcnemar_encoders.csv`, `mcnemar_models.csv`,
+`within_predictions.csv.gz`, `within_metrics.csv`, `within_by_dataset.csv`, `dataset_only.csv`, `cross_predictions.csv.gz`, `cross_metrics.csv`, `mcnemar_encoders.csv`, `mcnemar_models.csv`,
 `separability.csv`, `separability_top_features.csv`, `parse_cost.csv`, `cross_<task>_<level>_<model>.pdf`.
 
 ## Tests

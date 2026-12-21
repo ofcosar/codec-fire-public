@@ -43,8 +43,10 @@ different scales (QP vs qindex), so it mainly tells the classifier which encoder
 
 * `features/<profile>/windows__<encoder>__<level>.csv`: one row per window, with the ids of the encode log
   (`dataset, clip_id, rel_path, encoder, codec, level, out_rel_path, win, frame_start, frame_end, n_frames, n_inter`) and the 72 features.
-* `features/<profile>/feature_log.csv`: one row per bitstream (windows, `parse_s` = parse + grid + statistics time, error). Bitstreams listed
-  there without an error are skipped on the next run. The timings are the input for the parse-cost experiment.
+* `features/<profile>/feature_log.csv`: one row per bitstream (windows, `parse_s` = wall time and `cpu_s` = CPU time of parse + grid + statistics, error).
+  Bitstreams listed there without an error are skipped on the next run, unless they were encoded again or `WINDOW_S`/`HOP_S` changed.
+  A bitstream whose parsed picture count differs from the encode log counts as failed.
+* Read the windows with `features.load_windows`, not directly: the files are only appended to, and it keeps only the rows of each bitstream's last successful extraction (`run_id`).
 
 ## Speed
 

@@ -4,7 +4,7 @@ The rules (docs/dataset_split.md):
 
 1. **Targets.** Two binary tasks, `fire` (visible flame) and `smoke`. A clip gets 1, 0 or "unknown" for each task
    from its dataset's own labels (LABEL_RULES). Unknown clips are left out of that task instead of guessing.
-2. **Groups.** Every source video is one group. FLAME 2 clips are cut from 7 long drone videos, so all clips of one
+2. **Groups.** Every source video is one group, and videos known to show the same place are one group (`source_group`). FLAME 2 clips are cut from 7 long drone videos, so all clips of one
    video share a group. All encodes and levels of a source share its group automatically (the group is a property
    of the source, not of the bitstream).
 3. **Near-duplicates.** Clips whose thumbnails nearly match (`near_duplicates`) are merged into one group, also
@@ -27,7 +27,7 @@ from typing import Dict, Iterable, List, Optional
 import numpy as np
 import pandas as pd
 
-TASKS = ('fire', 'smoke')
+TASKS = ('fire', 'smoke', 'densesmoke')
 NA = np.nan
 
 
@@ -36,7 +36,7 @@ def _yn(v):
 
 
 def targets(dataset: str, label: str, subset: str = '') -> Dict[str, float]:
-    """fire / smoke target of one clip (1, 0 or NaN = unknown) from its dataset's own labels.
+    """fire / smoke / densesmoke target of one clip (1, 0 or NaN = unknown) from its dataset's own labels.
 
     The datasets label different things, so only what a label actually says is used:
       firesense    flame/positive: fire 1        flame/negative: fire 0      (smoke not labelled)
@@ -45,12 +45,16 @@ def targets(dataset: str, label: str, subset: str = '') -> Dict[str, float]:
                    fire_like (negatives): fire 0 and smoke 0 ("smoke or flame-like moving objects")
       mivia_fire   positive: fire 1, negative: fire 0 (smoke not used: some negatives contain smoke)
       mivia_smoke  positive: smoke 1, negative: smoke 0 (fire not labelled)
-      flame2_clips label 'FS' with F, S in Y/N (YY, YN, NN); pre-burn clips are NN
+      flame2_clips label 'FS' with F, S in Y/N (YY, YN, NN); pre-burn clips are NN.
+                   FLAME 2 marks S = Y only when smoke fills at least half of the frame (docs/flame2_labels.md, V1),
+                   so YN can still show smoke. `smoke` (any visible smoke, as in the other datasets) is therefore
+                   1 for YY, 0 for NN and unknown for YN. The FLAME 2 definition itself is the separate task
+                   `densesmoke` (Y against N), which no other dataset labels.
     """
     ds, lab, sub = dataset.lower(), str(label).strip(), str(subset).strip().lower()
     pos = lab.lower() == 'positive'
     neg = lab.lower() == 'negative'
-    t = {'fire': NA, 'smoke': NA}
+    t = {'fire': NA, 'smoke': NA, 'densesmoke': NA}
     if ds == 'firesense':
         key = 'fire' if sub in ('flame', 'fire') else 'smoke' if sub == 'smoke' else None
         if key and (pos or neg):
@@ -70,13 +74,39 @@ def targets(dataset: str, label: str, subset: str = '') -> Dict[str, float]:
             t['smoke'] = 1.0 if pos else 0.0
     elif ds.startswith('flame2'):
         if len(lab) == 2:
-            t['fire'], t['smoke'] = _yn(lab[0]), _yn(lab[1])
+            t['fire'], t['densesmoke'] = _yn(lab[0]), _yn(lab[1])
+            t['smoke'] = NA if lab.upper() == 'YN' else t['densesmoke']
     return t
 
 
-def source_group(dataset: str, rel_path: str, manifest_row: Optional[dict] = None) -> str:
-    """Group id of a source clip before near-duplicate merging: one group per recorded video."""
+# KMU clips that show the same place (looked at on 2026-12-21): name prefix -> scene
+KMU_SCENES = [('flame/outdoor_', 'outdoor_yard'),               # 15 clips, one yard, all filmed on 2011-12-28
+              ('flame/indoor_night_20m_', 'indoor_hall'),
+              ('flame/flame3.', 'indoor_lab'), ('flame/flame5.', 'indoor_lab'),
+              ('smoke/indoor_', 'indoor_office')]
+MIVIA_SMOKE_GROUPS = 'camera'       # 'camera': one group; 'day': one group per recording day (see source_group)
+
+
+def source_group(dataset: str, rel_path: str, manifest_row: Optional[dict] = None,
+                 mivia_smoke: Optional[str] = None) -> str:
+    """Group id of a source clip before near-duplicate merging: one group per recorded video or known scene.
+
+    MIVIA Smoke is 149 consecutive segments (mostly 15 min) recorded on 5 days in July 2012; every file name starts with '3_',
+    so they are taken to come from one camera. By default they are one group. mivia_smoke='day' makes 5 groups
+    instead: the same camera view is then in training and test, which must be said with the results.
+    """
     m = manifest_row or {}
+    name = str(rel_path).rsplit('/', 1)[-1]
+    if dataset == 'mivia_smoke':
+        by = mivia_smoke or MIVIA_SMOKE_GROUPS
+        if by not in ('camera', 'day'):
+            raise ValueError(f"mivia_smoke groups must be 'camera' or 'day', not {by!r}")
+        parts = name.split('_')                     # 3_2012-07-24_12-31-18.avi
+        return f'mivia_smoke/camera{parts[0]}' + (f'/{parts[1]}' if by == 'day' else '')
+    if dataset == 'kmu':
+        for prefix, scene in KMU_SCENES:
+            if str(rel_path).startswith(prefix):
+                return f'kmu/{scene}'
     if dataset.startswith('flame2') and str(m.get('video', '')).strip():
         return f'flame2/video{m["video"]}'          # clips cut from one drone video share it
     return f'{dataset}/{rel_path}'
@@ -84,7 +114,8 @@ def source_group(dataset: str, rel_path: str, manifest_row: Optional[dict] = Non
 
 # ---------------------------------------------------------------- clip table
 
-def clip_table(encode_log: pd.DataFrame, manifests: Dict[str, pd.DataFrame]) -> pd.DataFrame:
+def clip_table(encode_log: pd.DataFrame, manifests: Dict[str, pd.DataFrame],
+               mivia_smoke: Optional[str] = None) -> pd.DataFrame:
     """One row per source clip (dataset, rel_path) that has at least one bitstream, with targets and group."""
     clips = encode_log[['dataset', 'clip_id', 'rel_path', 'label', 'subset']].drop_duplicates(['dataset', 'rel_path'])
     rows = []
@@ -95,8 +126,7 @@ def clip_table(encode_log: pd.DataFrame, manifests: Dict[str, pd.DataFrame]) -> 
             hit = man[man['rel_path'] == r['rel_path']]
             mrow = hit.iloc[0].to_dict() if len(hit) else None
         t = targets(r['dataset'], r['label'], r.get('subset', '') or '')
-        rows.append({**r, 'fire': t['fire'], 'smoke': t['smoke'],
-                     'source_group': source_group(r['dataset'], r['rel_path'], mrow),
+        rows.append({**r, **t, 'source_group': source_group(r['dataset'], r['rel_path'], mrow, mivia_smoke),
                      **_source_ref(r, mrow)})
     df = pd.DataFrame(rows)
     df['group'] = df['source_group']
@@ -140,10 +170,19 @@ def thumbnails(path, ffmpeg='ffmpeg', n: int = 16, size=(32, 18), start_s: float
     return a / np.where(norm > 0, norm, 1.0)
 
 
-def clip_thumbnails(clips: pd.DataFrame, raw_root, ffmpeg='ffmpeg', ffprobe='ffprobe', n: int = 16, log=print) -> Dict[str, np.ndarray]:
-    out = {}
+def clip_thumbnails(clips: pd.DataFrame, raw_root, ffmpeg='ffmpeg', ffprobe='ffprobe', n: int = 16, log=print,
+                    cache_path=None) -> Dict[str, np.ndarray]:
+    """Thumbnails of every source clip, over its whole length (not only the encoded part).
+    cache_path: .npz file that keeps them, since decoding all sources takes long and every re-run needs them."""
+    out, cache = {}, {}
+    if cache_path and Path(cache_path).exists():
+        with np.load(cache_path) as z:
+            cache = {k: z[k] for k in z.files if len(z[k]) <= n}
     for r in clips.to_dict('records'):
         key = f'{r["dataset"]}/{r["rel_path"]}'
+        if key in cache:
+            out[key] = cache[key]
+            continue
         src = Path(raw_root) / r['src_dataset'] / r['src_rel_path']
         start, dur = 0.0, (float(r['duration_s']) if str(r.get('duration_s', '')).strip() else None)
         if str(r.get('start_frame', '')).strip() not in ('', 'nan', 'None'):
@@ -154,6 +193,9 @@ def clip_thumbnails(clips: pd.DataFrame, raw_root, ffmpeg='ffmpeg', ffprobe='ffp
             out[key] = thumbnails(src, ffmpeg, n, start_s=start, duration_s=dur, ffprobe=ffprobe)
         except Exception as ex:
             log(f'  thumbnails failed for {key}: {ex}')
+    if cache_path and set(out) - set(cache):
+        with open(cache_path, 'wb') as fh:
+            np.savez(fh, **{**cache, **out})
     return out
 
 
@@ -176,6 +218,12 @@ def near_duplicates(thumbs: Dict[str, np.ndarray], threshold: float = 0.95) -> p
     out = [{'a': keys[i], 'b': keys[j], 'similarity': round(float(best[i, j]), 4)}
            for i in range(n) for j in range(i + 1, n) if best[i, j] >= threshold]
     return pd.DataFrame(out, columns=['a', 'b', 'similarity']).sort_values('similarity', ascending=False)
+
+
+def mivia_day_pairs(pairs: pd.DataFrame) -> pd.Series:
+    """True for near-duplicate pairs inside MIVIA Smoke. With mivia_smoke='day' they are expected (one camera)
+    and must be dropped before merge_groups, otherwise they would join the days again."""
+    return pairs['a'].str.startswith('mivia_smoke/') & pairs['b'].str.startswith('mivia_smoke/')
 
 
 def merge_groups(clips: pd.DataFrame, pairs: pd.DataFrame) -> pd.DataFrame:
@@ -240,7 +288,7 @@ def load_folds(path) -> dict:
 
 def label_windows(windows: pd.DataFrame, clips: pd.DataFrame, folds_by_task: Dict[str, Dict[str, int]]) -> pd.DataFrame:
     """Attach targets, group and per-task fold to window rows (from codecfire.features)."""
-    cols = ['dataset', 'rel_path', 'fire', 'smoke', 'group', 'source_group']
+    cols = ['dataset', 'rel_path', *[t for t in TASKS if t in clips], 'group', 'source_group']
     w = windows.merge(clips[cols], on=['dataset', 'rel_path'], how='left', validate='many_to_one')
     if w['group'].isna().any():
         missing = w[w['group'].isna()][['dataset', 'rel_path']].drop_duplicates()
@@ -277,12 +325,7 @@ def check_folds(windows: pd.DataFrame, clips: pd.DataFrame, folds_by_task: Dict[
             per_group = windows.dropna(subset=[fc]).groupby('group')[fc].nunique()
             if (per_group > 1).any():
                 problems.append(f'{task}: {(per_group > 1).sum()} groups in more than one fold')
-            # 5. every fold has both classes in its test part
-            counts = windows.dropna(subset=[fc]).groupby([fc, task]).size().unstack(fill_value=0)
-            for f, row in counts.iterrows():
-                if (row == 0).any():
-                    problems.append(f'{task}: fold {int(f)} has no windows of class {int(row.idxmin())}')
-        # 6. near-duplicate pairs are in the same fold
+        # 5. near-duplicate pairs are in the same fold
         if pairs is not None and len(pairs):
             g = dict(zip(clips['dataset'] + '/' + clips['rel_path'], clips['group']))
             for a, b in zip(pairs['a'], pairs['b']):
@@ -290,6 +333,26 @@ def check_folds(windows: pd.DataFrame, clips: pd.DataFrame, folds_by_task: Dict[
                 if fa is not None and fb is not None and fa != fb:
                     problems.append(f'{task}: near-duplicates {a} and {b} are in folds {fa} and {fb}')
     return problems
+
+
+def fold_warnings(windows: pd.DataFrame, tasks: Iterable[str]) -> List[str]:
+    """Folds whose test part lacks a class. Not leakage: scores are computed over all folds together."""
+    out = []
+    for task in tasks:
+        w = windows.dropna(subset=[f'fold_{task}'])
+        counts = w.groupby([f'fold_{task}', task]).size().unstack(fill_value=0).reindex(columns=[0.0, 1.0], fill_value=0)
+        out += [f'{task}: fold {int(f)} has no windows of class {int(c)}'
+                for f, row in counts.iterrows() for c in row.index[row == 0]]
+    return out
+
+
+def mixed_cuts(encode_log: pd.DataFrame) -> pd.DataFrame:
+    """Bitstreams whose length limit (max_seconds) differs from the usual one of their dataset, e.g. 5 s smoke-test
+    encodes left in the log. Clips too short to be cut by either limit are fine and not listed."""
+    log = encode_log.assign(limit=pd.to_numeric(encode_log['max_seconds'], errors='coerce').fillna(np.inf))
+    usual = log.groupby('dataset')['limit'].transform(lambda s: s.mode().max())
+    seconds = (log['frames'].astype(float) + 1) / log['fps'].map(lambda f: float(Fraction(str(f))))
+    return encode_log[(log['limit'] != usual) & (seconds >= np.minimum(log['limit'], usual))]
 
 
 def fold_summary(windows: pd.DataFrame, task: str) -> pd.DataFrame:

@@ -41,8 +41,10 @@ def nested_cv(windows: pd.DataFrame, feature_cols: Sequence[str], task: str, mak
     for f in sorted(set(folds)):
         tr, te = folds != f, folds == f
         n_inner = min(inner_k, *(len(set(groups[tr][y[tr] == v])) for v in (0, 1)))
+        if len(set(y[tr])) < 2:
+            continue                    # nothing to learn from; these windows get no prediction
         model = make_model()
-        if grid is not False and n_inner >= 2 and len(set(y[tr])) == 2:
+        if grid is not False and n_inner >= 2:
             search = GridSearchCV(model, grid or DEFAULT_GRID, cv=StratifiedGroupKFold(n_splits=n_inner), scoring=scoring,
                                   n_jobs=-1)
             search.fit(X[tr], y[tr], groups=groups[tr])
@@ -74,7 +76,7 @@ def metrics(pred: pd.DataFrame) -> Dict[str, float]:
     return r
 
 
-def run_all(tables: Dict[tuple, pd.DataFrame], feature_cols: Sequence[str], tasks=('fire', 'smoke'),
+def run_all(tables: Dict[tuple, pd.DataFrame], feature_cols: Sequence[str], tasks=('fire', 'smoke', 'densesmoke'),
             log=print, **kw) -> tuple:
     """tables: {(encoder, level): labelled windows}. Returns (metrics table, all predictions)."""
     rows: List[dict] = []
