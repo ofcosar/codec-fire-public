@@ -4,6 +4,7 @@ Run:  CODECFIRE_FFMPEG=/path/to/ffmpeg CODECFIRE_FFPROBE=/path/to/ffprobe python
 Needs an FFmpeg with libx265, libvpx-vp9, libaom-av1, libsvtav1 and libvvenc; tests skip otherwise.
 """
 import csv
+import json
 import subprocess
 from fractions import Fraction
 from pathlib import Path
@@ -128,6 +129,37 @@ def test_run_jobs_and_resume(raw, tmp_path):
     assert s3['encoded'] == 1 and s3['skipped'] == 29
 
 
+def test_rerun_with_other_length_or_qp(raw, tmp_path):
+    """A smoke-test cut must not survive the full run."""
+    root, rows = raw
+    kw = dict(dataset='synth', rows=E.select_clips(rows, clip_ids=['a']), raw_root=root, out_root=tmp_path / 'enc',
+              scratch=tmp_path / 'scr', profile=E.PROFILES['native1080'], encoders=['libx265'], levels=['L2'], psnr=False)
+    assert E.run_jobs(**kw, max_seconds=1)['encoded'] == 1
+    assert E.run_jobs(**kw, max_seconds=1)['skipped'] == 1
+    assert E.run_jobs(**kw, max_seconds=None)['encoded'] == 1      # longer: encoded again
+    last = list(E.done_jobs(tmp_path / 'enc' / 'native1080' / 'encode_log.csv').values())[0]
+    assert int(last['frames']) == 72
+    assert E.run_jobs(**kw, max_seconds=None)['skipped'] == 1
+    assert E.run_jobs(**kw, max_seconds=60)['skipped'] == 1        # the 3 s clip is not cut by either limit
+    table = {'libx265': [22, 30, 32, 37]}
+    assert E.run_jobs(**kw, max_seconds=None, qp_table=table)['encoded'] == 1
+
+
+def test_search_q():
+    import math
+    for top, slope in [(32000, .11), (32000, .2), (3000, .06), (60000, .09)]:
+        curve = lambda q: top * math.exp(-slope * q - 0.0005 * q * q)
+        known = {}
+        def rate(q):
+            known[q] = curve(q)
+            return known[q]
+        for t in (2299, 1027, 437, 186, 1e6, 1e-3):
+            q = E._search_q(rate, known, t, 0, 63, 0.03)
+            err = lambda k: abs(math.log(curve(k) / t))
+            assert err(q) <= max(0.03, min(err(k) for k in range(64))) + 1e-9
+        assert len(known) <= 18, len(known)
+
+
 def test_bitrate_mode(raw, tmp_path):
     root, rows = raw
     s = E.run_jobs('synth', E.select_clips(rows, clip_ids=['a']), root, tmp_path / 'enc', tmp_path / 'scr',
@@ -149,3 +181,31 @@ def test_calibrate(raw, tmp_path):
     for qq, t in zip(q, res['target_kbps']):
         got = res['details_kbps']['libsvtav1'][str(qq)]
         assert 0.5 < got / t < 2.0
+
+
+def test_calibrate_continues(raw, tmp_path):
+    root, _ = raw
+    norm = tmp_path / 'a.mkv'
+    info = E.normalise(root / 'synth' / 'pos' / 'a.avi', norm, E.PROFILES['native1080'], max_seconds=1)
+    clips = [{'path': norm, 'fps': info['fps'], 'frames': info['frames'], 'clip': 'a'}]
+    lines = []
+
+    def stop_after_three(m):
+        lines.append(m)
+        if len(lines) == 3:
+            raise KeyboardInterrupt
+
+    kw = dict(encoders=['libx265', 'libsvtav1'], scratch=tmp_path / 'cal', anchor_qps=[27, 37],
+              cache_path=tmp_path / 'cache.json')
+    with pytest.raises(KeyboardInterrupt):
+        E.calibrate_qp(clips, log=stop_after_three, **kw)
+    n_saved = len(json.loads((tmp_path / 'cache.json').read_text())['passes'])
+    assert n_saved >= 2
+    lines2 = []
+    res = E.calibrate_qp(clips, log=lines2.append, **kw)
+    assert f'{n_saved} passes already measured' in lines2[0]
+    assert not any('libx265' in l for l in lines2)
+    assert len(res['table']['libsvtav1']) == 2
+    lines3 = []
+    E.calibrate_qp(clips, log=lines3.append, **kw)
+    assert len(lines3) == 1                                         # nothing measured again

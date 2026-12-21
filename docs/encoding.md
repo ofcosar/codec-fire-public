@@ -34,7 +34,7 @@ vvenc `7804c92`, SVT-AV1 `5fdf6b2` (v4.3.0), x265 `217c4f9`, libvpx `7e000a4`, l
 I could not download the release from the cloud session, so the asset name `...n9.1-latest...` is inferred from the naming of the
 8.1/9.0 assets; the notebook falls back to the 8.1 and master builds if it is wrong, and prints what it used.
 
-## Normalisation (profile `native1080`, default)
+## Normalisation (profile `native1080`)
 
 | Step | Setting | Why |
 |---|---|---|
@@ -44,7 +44,7 @@ I could not download the release from the cloud session, so the asset name `...n
 | Pixel format | 8-bit `yuv420p`, SAR 1:1 | common input for all encoders |
 | Storage | FFV1 (lossless) in MKV on Colab's local disk, deleted after the clip is encoded | the same lossless input goes to every encoder; not kept on Drive to save space |
 
-`max720` is the same but with a 1280×720 limit. Sizes therefore still differ between datasets (320×240 for KMU, up to 1920×1080 for FLAME 2);
+`max720` (the notebook default) is the same but with a 1280×720 limit. Sizes therefore still differ between datasets (320×240 for KMU, up to 1920×1080 for FLAME 2);
 every encoder sees the same normalised clip, so comparisons between encoders are on identical input.
 
 ## Encoder settings
@@ -85,7 +85,7 @@ Two modes are implemented:
 
 * **`qp` (default)**: every bitstream uses a fixed quantiser. Levels L1-L4 are libx265 at QP 22, 27, 32, 37 (the HEVC common-test-condition QPs).
   For each other encoder, `calibrate_qp` searches the quantiser that gives the same **total** bitrate on a small calibration set
-  (default: first 10 s of 2 clips per dataset). So levels are bitrate-matched on average over the calibration set, not clip by clip; per-clip bitrates and PSNR are logged.
+  (default: first 2 s of 2 clips per dataset; short, so the match is approximate). It predicts the next quantiser from the measured ones, accepts one within 3%, and saves every pass to `calibration_cache.json`, so an interrupted run continues. So levels are bitrate-matched on average over the calibration set, not clip by clip; per-clip bitrates and PSNR are logged.
   Without calibration, placeholder values (the same four numbers for every encoder) are used and the notebook warns that they are not matched.
 * **`bitrate`**: one-pass rate control at `bpp × width × height × fps` (bpp levels 0.2, 0.1, 0.05, 0.025). Bitrates then match per clip, but the rate controller moves QP over time, which also changes the features.
 
@@ -107,3 +107,10 @@ The notebook's cells were also run against a fake Drive folder with synthetic cl
 * Whether to cut long clips (MIVIA Smoke: 149 × ~15 min) and how: the notebook has a placeholder 60 s cut. FLAME 2 is now encoded as labelled
   clips (`flame2_clips`, see [`flame2_clips.md`](flame2_clips.md)), cut frame-exactly from the videos via the `start_frame`/`end_frame`/`crop_*` columns of its manifest.
 * Profile `native1080` vs `max720`, and whether FLAME 2 IR (640×512) is encoded at all.
+
+## Run time and re-runs
+
+The first calibration in Colab (2026-12-21: 1080p, 10 s clips) had measured 7 of about 80 passes 47 minutes after the notebook was started, so the defaults are now
+profile `max720`, level L2, the first 10 s of every clip, and 2 s calibration clips. Other levels can be added later.
+`run_jobs` skips a finished bitstream only if its rate mode, quantiser, preset, intra period, start and length limit match the current settings.
+Otherwise it encodes it again and appends a new row to `encode_log.csv`; **the last row of an `out_rel_path` is the valid one**.

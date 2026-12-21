@@ -375,19 +375,62 @@ def rate_levels(mode: str, enc: str, width: int, height: int, fps, qp_table: dic
     raise ValueError(mode)
 
 
+def _search_q(rate, known: dict, target: float, lo0: int, hi0: int, tol: float) -> int:
+    """Quantiser in [lo0, hi0] whose rate is closest to target in log terms. known: {q: rate} measured so far."""
+    known = dict(known)
+    miss = lambda q: abs(math.log(known[q] / target))
+    probes = 0
+    while True:
+        if known:
+            best = min(known, key=miss)
+            if miss(best) <= tol:
+                return best
+        # rate(lo) >= target > rate(hi); lo0 - 1 and hi0 + 1 stand for "not measured on that side"
+        lo = max((q for q, r in known.items() if r >= target), default=lo0 - 1)
+        hi = min((q for q, r in known.items() if r < target and q > lo), default=hi0 + 1)
+        if hi - lo <= 1:
+            return min((q for q in (lo, hi) if q in known), key=miss)
+        if not known or probes >= 4:
+            q = (lo + hi) // 2
+        elif lo in known and hi in known:
+            q = lo + round((hi - lo) * math.log(known[lo] / target) / math.log(known[lo] / known[hi]))
+        else:                               # only one side measured: about 11% bitrate per quantiser step
+            q0 = lo if lo in known else hi
+            q = q0 + round(math.log(known[q0] / target) / 0.11)
+        q = min(max(q, lo + 1), hi - 1)
+        known[q] = rate(q)
+        probes += 1
+
+
 def calibrate_qp(norm_clips: list[dict], encoders, scratch, gop_seconds: float = 1.0,
-                 anchor=ANCHOR_ENCODER, anchor_qps=ANCHOR_QPS, presets: dict = PRESETS, log=print) -> dict:
+                 anchor=ANCHOR_ENCODER, anchor_qps=ANCHOR_QPS, presets: dict = PRESETS, log=print,
+                 cache_path=None, tol: float = 0.03) -> dict:
     """Find, for each encoder, the fixed quantiser whose total bitrate on the calibration clips is
     closest (in log-rate) to the anchor's at each anchor QP.
 
     norm_clips: [{'path': normalised clip, 'fps': '25/1', 'frames': N}, ...]
     Assumes bitrate falls monotonically as the quantiser rises (checked: a warning is logged if not).
+    The next quantiser to try is predicted from the measured points (log-bitrate is nearly linear in the
+    quantiser). The search stops at a quantiser within `tol` of the target, or when the two neighbouring
+    quantisers around the target are both measured.
+    cache_path: JSON file updated after every encode pass, so an interrupted calibration continues where it
+    stopped. It is ignored when the clips, the intra period or an encoder's preset differ from the current ones.
     Returns {'table': {enc: [q per level]}, 'details': {...}}.
     """
     scratch = Path(scratch)
     scratch.mkdir(parents=True, exist_ok=True)
     total_s = sum(c['frames'] / float(Fraction(c['fps'])) for c in norm_clips)
+    setup = {'clips': [[c.get('clip', Path(c['path']).name), str(c['fps']), int(c['frames'])] for c in norm_clips],
+             'gop_seconds': gop_seconds, 'ffmpeg': ffmpeg_version()}
     cache: dict[tuple, float] = {}
+    if cache_path and Path(cache_path).exists():
+        try:
+            old = json.loads(Path(cache_path).read_text())
+        except ValueError:          # cut off while being written
+            old = {}
+        if old.get('setup') == setup:
+            cache = {(e, int(q)): r for e, p, q, r in old['passes'] if p == str(presets.get(e))}
+            log(f'  continuing: {len(cache)} passes already measured')
 
     def kbps(enc, q):
         if (enc, q) in cache:
@@ -400,6 +443,11 @@ def calibrate_qp(norm_clips: list[dict], encoders, scratch, gop_seconds: float =
             out.unlink()
         cache[(enc, q)] = bits / total_s / 1000
         log(f'  {enc} q={q}: {cache[(enc, q)]:.1f} kbps')
+        if cache_path:
+            tmp = Path(f'{cache_path}.part')
+            tmp.write_text(json.dumps({'setup': setup, 'passes': [[e, str(presets[e]), k, r]
+                                                                  for (e, k), r in cache.items()]}))
+            os.replace(tmp, cache_path)
         return cache[(enc, q)]
 
     targets = [kbps(anchor, q) for q in anchor_qps]
@@ -411,19 +459,8 @@ def calibrate_qp(norm_clips: list[dict], encoders, scratch, gop_seconds: float =
         lo0, hi0 = QP_RANGE[enc]
         qs = []
         for t in targets:
-            lo, hi = lo0, hi0          # rate(lo) >= t >= rate(hi), by monotonicity
-            if kbps(enc, lo) <= t:
-                qs.append(lo); continue
-            if kbps(enc, hi) >= t:
-                qs.append(hi); continue
-            while hi - lo > 1:
-                mid = (lo + hi) // 2
-                if kbps(enc, mid) >= t:
-                    lo = mid
-                else:
-                    hi = mid
-            best = min((lo, hi), key=lambda q: abs(math.log(kbps(enc, q) / t)))
-            qs.append(best)
+            qs.append(_search_q(lambda q: kbps(enc, q),
+                                {q: r for (e, q), r in cache.items() if e == enc}, t, lo0, hi0, tol))
         rates = sorted((q, r) for (e, q), r in cache.items() if e == enc)
         if any(r2 > r1 * 1.001 for (_, r1), (_, r2) in zip(rates, rates[1:])):
             log(f'WARNING: {enc} bitrate is not monotonic in q on this set: {rates}')
@@ -490,11 +527,29 @@ def append_row(path, fields, row):
         os.fsync(f.fileno())
 
 
-def done_jobs(log_path) -> set:
+def done_jobs(log_path) -> dict:
+    """{out_rel_path: its last log row}. A bitstream that was encoded again has several rows; the last one counts."""
     if not Path(log_path).exists():
-        return set()
+        return {}
     with open(log_path, newline='') as f:
-        return {r['out_rel_path'] for r in csv.DictReader(f)}
+        return {r['out_rel_path']: r for r in csv.DictReader(f)}
+
+
+def same_settings(rec: dict, rate_mode: str, rate: tuple, preset, gop_seconds: float, start_s: float,
+                  max_seconds: float | None) -> bool:
+    """Was the logged bitstream made with the current settings? If not, run_jobs encodes it again (for example
+    the 5 s clips of a smoke test, once MAX_SECONDS is raised)."""
+    num = lambda v, default: float(v) if str(v if v is not None else '').strip() else default
+    if rec.get('rate_mode') != rate_mode or str(rec.get('preset')) != str(preset):
+        return False
+    if rate_mode == 'qp' and num(rec.get('qp'), None) != float(rate[1]):
+        return False
+    if int(rec['gop']) != gop_frames(rec['fps'], gop_seconds) or num(rec.get('start_s'), 0.0) != float(start_s):
+        return False
+    old, new = num(rec.get('max_seconds'), math.inf), num(max_seconds, math.inf)
+    # a clip shorter than both limits was not cut by either, so changing the limit changes nothing
+    fps = float(Fraction(rec['fps']))
+    return old == new or (int(rec['frames']) + 1) / fps < min(old, new)
 
 
 def ffmpeg_version() -> str:
@@ -527,7 +582,8 @@ def run_jobs(dataset: str, rows, raw_root, out_root, scratch, profile: NormProfi
              gop_seconds: float = 1.0, start_s: float = 0.0, max_seconds: float | None = None,
              presets: dict = PRESETS, psnr: bool = True, verify: bool = True, keep_normalised: bool = False,
              dry_run: bool = False, log=print) -> dict:
-    """Encode every selected clip of one dataset. Safe to re-run: finished jobs are skipped.
+    """Encode every selected clip of one dataset. Safe to re-run: finished jobs are skipped, unless their
+    settings (length, quantiser, preset, intra period) differ from the current ones; those are encoded again.
 
     Output: <out_root>/<profile>/<dataset>/<encoder>/<level>/<clip_slug><ext>
     Logs:   <out_root>/<profile>/encode_log.csv, normalise_log.csv
@@ -554,7 +610,8 @@ def run_jobs(dataset: str, rows, raw_root, out_root, scratch, profile: NormProfi
                     continue
                 out_rel = f'{dataset}/{enc}/{lvl}/{slug}{ENCODERS[enc]["ext"]}'
                 out = base / out_rel
-                if out_rel in done and out.exists():
+                if out_rel in done and out.exists() and same_settings(
+                        done[out_rel], rate_mode, rate, presets[enc], gop_seconds, start_s, max_seconds):
                     stats['skipped'] += 1
                     continue
                 if dry_run:
