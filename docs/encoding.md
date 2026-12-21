@@ -85,7 +85,7 @@ Two modes are implemented:
 
 * **`qp` (default)**: every bitstream uses a fixed quantiser. Levels L1-L4 are libx265 at QP 22, 27, 32, 37 (the HEVC common-test-condition QPs).
   For each other encoder, `calibrate_qp` searches the quantiser that gives the same **total** bitrate on a small calibration set
-  (default: first 2 s of 2 clips per dataset; short, so the match is approximate). It predicts the next quantiser from the measured ones, accepts one within 3%, and saves every pass to `calibration_cache.json`, so an interrupted run continues. So levels are bitrate-matched on average over the calibration set, not clip by clip; per-clip bitrates and PSNR are logged.
+  (default: 2 s from the middle of 2 clips per dataset; short, so the match is approximate). It predicts the next quantiser from the measured ones, accepts one within 3%, and saves every pass to `calibration_cache.json`, so an interrupted run continues. So levels are bitrate-matched on average over the calibration set, not clip by clip; per-clip bitrates and PSNR are logged.
   Without calibration, placeholder values (the same four numbers for every encoder) are used and the notebook warns that they are not matched.
 * **`bitrate`**: one-pass rate control at `bpp × width × height × fps` (bpp levels 0.2, 0.1, 0.05, 0.025). Bitrates then match per clip, but the rate controller moves QP over time, which also changes the features.
 
@@ -97,7 +97,7 @@ These are results on synthetic test patterns only; they should be re-checked on 
 
 All on synthetic clips (FFmpeg `testsrc2`/`mandelbrot` patterns encoded as MPEG-4, raw BGR24 and MJPEG AVIs at 24, 4.7 and 29.97 fps, 300×236 to 1600×1200), in the cloud session, with
 FFmpeg `release/9.1` built from source with vvenc `7804c92` and SVT-AV1 `5fdf6b2` (the same commits as the BtbN build), but **x265 3.5, libvpx 1.14.0 and libaom 3.8.2 from Ubuntu 24.04**,
-which are older than the BtbN build. `tests/test_encode.py` (17 tests) checks sizes, frame rates, the low-delay checks for all five encoders in both rate modes, PSNR, resuming, and calibration.
+which are older than the BtbN build. `tests/test_encode.py` (20 tests) checks sizes, frame rates, the low-delay checks for all five encoders in both rate modes, PSNR, resuming, and calibration.
 The notebook's cells were also run against a fake Drive folder with synthetic clips (Colab-only cells skipped). Nothing was run in Colab or on real data.
 
 ## Open choices (yours)
@@ -111,6 +111,17 @@ The notebook's cells were also run against a fake Drive folder with synthetic cl
 ## Run time and re-runs
 
 The first calibration in Colab (2026-12-21: 1080p, 10 s clips) had measured 7 of about 80 passes 47 minutes after the notebook was started, so the defaults are now
-profile `max720`, level L2, the first 10 s of every clip, and 2 s calibration clips. Other levels can be added later.
+profile `max720`, level L2, 10 s of every clip, and 2 s calibration clips. Other levels can be added later.
 `run_jobs` skips a finished bitstream only if its rate mode, quantiser, preset, intra period, start and length limit match the current settings.
 Otherwise it encodes it again and appends a new row to `encode_log.csv`; **the last row of an `out_rel_path` is the valid one**.
+
+**Which 10 s.** FIRESENSE, KMU and MIVIA have one label per clip, and about ten of the 22 KMU flame clips begin before the fire is lit (seen on the real clips on 2026-12-21; MIVIA and FIRESENSE were not checked).
+So `START = 'middle'` takes the cut from the middle of the clip. This makes a wrong label less likely but does not rule it out. FLAME 2 clips are labelled frame by frame and start at their first frame. The start is logged per clip (`start_s`).
+
+**Impossible frame rates.** MIVIA `fire14.avi` declares 1000 fps (369,243 "frames" in 369 s). A rate above 120 fps is ignored; FFmpeg's second estimate (`r_frame_rate`) is used, and if that is unusable too, the rate is measured from the pictures stored in the first 20 s. Tested on a synthetic file of the same kind, not on `fire14.avi` itself.
+
+## Following a run from another device
+
+`codecfire/runlog.py` (used by notebooks 03, 05 and 06) writes `codec-fire-data/runs/<notebook>_status.json` and a log file at every cell and every 5 minutes:
+state (`running`, `between_cells`, `failed`, `stopped`, `finished`), current cell, error, FAILED/CHECK lines and the last output. A `running` status that has not been updated for more than about 15 minutes means that Colab disconnected.
+Errors before the code is loaded (Drive mount, settings, GitHub token) are not recorded, and neither is anything after a disconnect. Running all cells again continues the work.

@@ -145,6 +145,34 @@ def test_rerun_with_other_length_or_qp(raw, tmp_path):
     assert E.run_jobs(**kw, max_seconds=None, qp_table=table)['encoded'] == 1
 
 
+def test_middle_cut(raw, tmp_path):
+    """The label describes the whole clip, so the cut is taken from its middle, unless the row has a frame range."""
+    root, rows = raw
+    row = {**rows[0], 'duration_s': '3.0'}
+    assert E.clip_start(row, 'middle', 1) == 1.0
+    assert E.clip_start(row, 'middle', 10) == E.clip_start(row, 'middle', None) == 0.0
+    assert E.clip_start({**row, 'duration_s': ''}, 'middle', 1) == 0.0
+    assert E.clip_start({**row, 'start_frame': '5', 'end_frame': '60'}, 'middle', 1) == 0.0
+    kw = dict(dataset='synth', rows=[row], raw_root=root, out_root=tmp_path / 'enc', scratch=tmp_path / 'scr',
+              profile=E.PROFILES['native1080'], encoders=['libx265'], levels=['L2'], psnr=False, max_seconds=1)
+    assert E.run_jobs(**kw)['encoded'] == 1
+    assert E.run_jobs(**kw, start_s='middle')['encoded'] == 1       # other part of the clip: encoded again
+    assert E.run_jobs(**kw, start_s='middle')['skipped'] == 1
+    last = list(E.done_jobs(tmp_path / 'enc' / 'native1080' / 'encode_log.csv').values())[0]
+    assert float(last['start_s']) == 1.0 and int(last['frames']) == 24
+
+
+def test_millisecond_clock_avi(tmp_path):
+    """Like MIVIA fire14.avi: the header says 1000 fps, but only 25 pictures per second are stored."""
+    src = tmp_path / 'ms.avi'
+    lavfi(src, "testsrc2=size=160x120:rate=1000:duration=4,select='not(mod(n,40))'",
+          ['-fps_mode', 'vfr', '-c:v', 'mpeg4'])
+    assert E.probe_video(src)['avg_frame_rate'] == '1000/1'
+    assert E.measured_fps(src) == 25        # the fallback when no header rate is usable
+    info = E.normalise(src, tmp_path / 'ms.mkv', E.PROFILES['max720'], 1.0, 2)
+    assert info['fps'] == '25/1' and abs(info['frames'] - 50) <= 1
+
+
 def test_search_q():
     import math
     for top, slope in [(32000, .11), (32000, .2), (3000, .06), (60000, .09)]:
