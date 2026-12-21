@@ -30,6 +30,39 @@ def test_mcnemar_exact():
     assert X.mcnemar(y, a, a)['p_value'] == 1.0
 
 
+def test_group_test():
+    y = np.ones(12, int)
+    a, b = np.ones(12, int), np.zeros(12, int)
+    # A wins all 12 clips, but they come from 3 scenes: McNemar p is tiny, the group test cannot go below 2/2^3
+    g = np.repeat(['s1', 's2', 's3'], 4)
+    assert X.mcnemar(y, a, b)['p_value'] < 0.001
+    r = X.group_test(y, a, b, g)
+    assert (r['n_groups'], r['groups_differ'], r['p_group']) == (3, 3, 0.25)
+    assert X.group_test(y, a, a, g)['p_group'] == 1.0
+    many = X.group_test(np.ones(40, int), np.ones(40, int), np.zeros(40, int), np.arange(40))
+    assert many['p_group'] < 0.001
+
+
+def test_equal_prior():
+    assert abs(X.equal_prior(np.array([0.2]), 0.2)[0] - 0.5) < 1e-12
+    assert np.allclose(X.equal_prior(np.array([0.1, 0.9]), 0.5), [0.1, 0.9])
+
+
+def test_common_windows():
+    w = pd.DataFrame({'window_id': ['a', 'b', 'c'], 'dataset': 'd', 'rel_path': ['x', 'x', 'y']})
+    t, cov = X.common_windows({('e1', 'L2'): w, ('e2', 'L2'): w.iloc[[1, 0]]})
+    assert t[('e1', 'L2')]['window_id'].tolist() == t[('e2', 'L2')]['window_id'].tolist() == ['a', 'b']
+    assert cov['windows_used'].tolist() == [2, 2]
+
+
+def test_dataset_only():
+    clips = pd.DataFrame({'dataset': ['p'] * 4 + ['n'] * 4, 'fire': [1.] * 4 + [0.] * 4, 'group': list('abcdefgh')})
+    r = X.dataset_only(clips, {'fire': dict(zip('abcdefgh', [0, 1] * 4))})
+    assert r['dataset_only_bal_acc'][0] == 1.0          # the label is fully given by the dataset
+    one = X.dataset_only(clips.assign(dataset='p'), {'fire': dict(zip('abcdefgh', [0, 1] * 4))})
+    assert one['dataset_only_bal_acc'][0] == 0.5
+
+
 @pytest.fixture(scope='module')
 def tables(synth):
     d, log, _ = synth
@@ -69,6 +102,8 @@ def test_metrics_fusion_mcnemar(preds):
     assert (rbf['clip_bal_acc'] >= 0.8).all(), rbf
     t = X.mcnemar_table(allp, compare='test_encoder', unit='clip')
     assert len(t) and t['p_holm'].between(0, 1).all() and (t['p_holm'] >= t['p_value'] - 1e-12).all()
+    assert (t['p_group_holm'] >= t['p_group'] - 1e-12).all()
+    assert set(X.by_dataset(allp)['dataset']) == {'synth'}
     t2 = X.mcnemar_table(allp, compare='model', unit='window')
     assert {'a', 'b', 'p_value'} <= set(t2.columns)
 

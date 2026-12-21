@@ -73,9 +73,9 @@ def separability_table(sep: pd.DataFrame, task: str) -> str:
 
 def cost_table(cost: pd.DataFrame) -> str:
     c = cost.reset_index()
-    c = c.groupby('encoder')['mean'].mean().rename(index=ENC_LABEL).to_frame('ms / picture')
+    c = c.groupby('encoder')['mean'].mean().rename(index=ENC_LABEL).to_frame('CPU ms / picture')
     c.index.name = 'Encoder'
-    return _table(c, 'Mean parse cost per picture (dump tool, grid and window statistics; one core).',
+    return _table(c, 'Mean parse cost per picture (CPU time of dump tool, grid and window statistics).',
                   'tab:cost', fmt='{:.0f}')
 
 

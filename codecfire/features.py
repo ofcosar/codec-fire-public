@@ -23,7 +23,9 @@ The frames are processed one at a time (streaming), so memory does not grow with
 from __future__ import annotations
 
 import csv
+import resource
 import time
+import uuid
 from fractions import Fraction
 from pathlib import Path
 from typing import Dict, Iterable, Iterator, List, Optional
@@ -50,7 +52,7 @@ WINDOW_STATS = [
 ]
 
 ID_FIELDS = ['profile', 'dataset', 'clip_id', 'rel_path', 'encoder', 'codec', 'level', 'out_rel_path',
-             'win', 'frame_start', 'frame_end', 'n_frames', 'n_inter']
+             'win', 'frame_start', 'frame_end', 'n_frames', 'n_inter', 'run_id']
 
 
 def feature_names(channels=CHANNELS) -> List[str]:
@@ -177,8 +179,9 @@ def _row(k, start, win, n_inter, frames, bpp, channels):
 
 # ---------------------------------------------------------------- batch driver (used by notebook 05)
 
-LOG_FIELDS = ['profile', 'dataset', 'encoder', 'level', 'out_rel_path', 'frames', 'windows', 'parse_s',
-              'window_s', 'hop_s', 'error', 'finished_utc']
+# encoded_utc: finished_utc of the encode log row that was parsed. run_id: links a log row to its window rows.
+LOG_FIELDS = ['profile', 'dataset', 'encoder', 'level', 'out_rel_path', 'frames', 'windows', 'parse_s', 'cpu_s',
+              'window_s', 'hop_s', 'encoded_utc', 'run_id', 'error', 'finished_utc']
 
 
 def _append(path: Path, fields, rows: List[dict]):
@@ -197,60 +200,120 @@ def windows_path(features_root, profile, encoder, level) -> Path:
     return Path(features_root) / profile / f'windows__{encoder}__{level}.csv'
 
 
+def read_feature_log(features_root, profile) -> Dict[str, dict]:
+    """{out_rel_path: its last successful row of feature_log.csv}."""
+    flog = Path(features_root) / profile / 'feature_log.csv'
+    if not flog.exists():
+        return {}
+    with open(flog, newline='') as fh:
+        return {x['out_rel_path']: x for x in csv.DictReader(fh) if not x.get('error')}
+
+
+def _up_to_date(done: Optional[dict], r: dict, window_s: float, hop_s: float) -> bool:
+    """Were the logged windows made from this very encode, with the same window length and hop?"""
+    return (done is not None and float(done['window_s']) == float(window_s) and float(done['hop_s']) == float(hop_s)
+            and done.get('encoded_utc', '') == _text(r.get('finished_utc')))
+
+
+def _text(v) -> str:
+    return '' if v is None or v != v else str(v)          # v != v: NaN from pandas
+
+
+def load_windows(features_root, profile, encode_log_rows: Optional[List[dict]] = None):
+    """Window rows of all encoders and levels as one table, without leftovers.
+
+    The window files are only appended to, so they can also hold rows of an interrupted run, of an older encode or
+    of another hop. Only the rows written by the last successful extraction of each bitstream are returned.
+    encode_log_rows: if given, only bitstreams listed there.
+    """
+    import pandas as pd
+
+    done = read_feature_log(features_root, profile)
+    if encode_log_rows is not None:
+        wanted = {r['out_rel_path'] for r in encode_log_rows}
+        done = {k: v for k, v in done.items() if k in wanted}
+    settings = {(float(v['window_s']), float(v['hop_s'])) for v in done.values()}
+    if len(settings) > 1:
+        raise ValueError(f'windows were made with different (window_s, hop_s): {sorted(settings)}; run notebook 05 '
+                         'part A for all bitstreams with one setting')
+    files = sorted((Path(features_root) / profile).glob('windows__*.csv'))
+    if not files:
+        raise FileNotFoundError(f'no window files in {Path(features_root) / profile}; run notebook 05 part A')
+    w = pd.concat([pd.read_csv(p) for p in files], ignore_index=True)
+    run = w['out_rel_path'].map({k: v['run_id'] for k, v in done.items()})
+    return w[run.notna() & (w['run_id'] == run)].reset_index(drop=True)
+
+
+def _cpu_s() -> float:
+    """CPU seconds of this process and its finished child processes (the dump tools)."""
+    a, b = resource.getrusage(resource.RUSAGE_SELF), resource.getrusage(resource.RUSAGE_CHILDREN)
+    return a.ru_utime + a.ru_stime + b.ru_utime + b.ru_stime
+
+
 def _extract_one(r: dict, encoded_root, window_s, hop_s, channels, cell):
-    """Windows of one bitstream: (rows, error, seconds). Runs in a worker process when workers > 1."""
+    """Windows of one bitstream: (rows, error, wall seconds, CPU seconds). Runs in a worker process when
+    workers > 1. Wall time then includes waiting for a shared core and for Drive; CPU time does not."""
     from codec_features import get_parser
 
     path = Path(encoded_root) / r['profile'] / r['out_rel_path']
-    t0 = time.time()
-    rows, err = [], ''
+    t0, c0 = time.time(), _cpu_s()
+    rows, err, seen = [], '', 0
+
+    def counted(frames):
+        nonlocal seen
+        for fr in frames:
+            seen += 1
+            yield fr
+
     try:
         parser = get_parser(r['encoder'])
-        for w in windows_of_stream(parser.frames(str(path)), r['fps'], window_s, hop_s, channels, cell):
+        for w in windows_of_stream(counted(parser.frames(str(path))), r['fps'], window_s, hop_s, channels, cell):
             rows.append({**{k: r[k] for k in ID_FIELDS if k in r}, **w})
+        if _text(r.get('frames')) and seen != int(r['frames']):
+            raise RuntimeError(f'parsed {seen} pictures, the encode log says {int(r["frames"])}')
     except Exception as ex:      # keep going; the bitstream is retried on the next run
         err = f'{type(ex).__name__}: {ex}'[:500]
         rows = []
-    return rows, err, round(time.time() - t0, 2)
+    return rows, err, round(time.time() - t0, 2), round(_cpu_s() - c0, 2)
 
 
 def extract_all(encode_log_rows: List[dict], encoded_root, features_root, window_s: float = 1.0,
                 hop_s: Optional[float] = None, channels=CHANNELS, cell: int = 8, workers: int = 1,
                 log=print) -> dict:
     """Extract window features for every bitstream in the encode log rows. Resumable: bitstreams already in
-    features/<profile>/feature_log.csv (without error) are skipped. `workers` > 1 parses that many bitstreams
+    features/<profile>/feature_log.csv (without error) are skipped, unless they were encoded again since or were
+    parsed with another window length or hop; those are extracted again (read the result with `load_windows`). `workers` > 1 parses that many bitstreams
     at once (the dump tools are single-threaded; Colab has 2 cores).
 
     Output: features/<profile>/windows__<encoder>__<level>.csv (one row per window) and feature_log.csv
     (one row per bitstream, with the parse time for the parse-cost experiment).
     """
     stats = {'done': 0, 'skipped': 0, 'failed': 0, 'windows': 0}
-    done: Dict[str, set] = {}
+    done: Dict[str, dict] = {}
     names = feature_names(channels)
     todo = []
     for r in encode_log_rows:
         prof = r['profile']
-        flog = Path(features_root) / prof / 'feature_log.csv'
         if prof not in done:
-            done[prof] = set()
-            if flog.exists():
-                with open(flog, newline='') as fh:
-                    done[prof] = {x['out_rel_path'] for x in csv.DictReader(fh) if not x.get('error')}
-        if r['out_rel_path'] in done[prof]:
+            done[prof] = read_feature_log(features_root, prof)
+        if _up_to_date(done[prof].get(r['out_rel_path']), r, window_s, hop_s or window_s):
             stats['skipped'] += 1
         else:
             todo.append(r)
 
-    def record(r, rows, err, dt):
+    def record(r, rows, err, dt, cpu):
         prof = r['profile']
+        run_id = uuid.uuid4().hex[:12]
+        rows = [{**w, 'run_id': run_id} for w in rows]
         flog = Path(features_root) / prof / 'feature_log.csv'
         flog.parent.mkdir(parents=True, exist_ok=True)
         if rows:
             _append(windows_path(features_root, prof, r['encoder'], r['level']), ID_FIELDS + names, rows)
         _append(flog, LOG_FIELDS, [{'profile': prof, 'dataset': r['dataset'], 'encoder': r['encoder'],
                                     'level': r['level'], 'out_rel_path': r['out_rel_path'],
-                                    'frames': r.get('frames', ''), 'windows': len(rows), 'parse_s': dt,
-                                    'window_s': window_s, 'hop_s': hop_s or window_s, 'error': err,
+                                    'frames': r.get('frames', ''), 'windows': len(rows), 'parse_s': dt, 'cpu_s': cpu,
+                                    'window_s': window_s, 'hop_s': hop_s or window_s,
+                                    'encoded_utc': _text(r.get('finished_utc')), 'run_id': run_id, 'error': err,
                                     'finished_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}])
         if err:
             stats['failed'] += 1
@@ -258,7 +321,6 @@ def extract_all(encode_log_rows: List[dict], encoded_root, features_root, window
         else:
             stats['done'] += 1
             stats['windows'] += len(rows)
-            done[prof].add(r['out_rel_path'])
             log(f'  {r["out_rel_path"]}: {len(rows)} windows, {dt} s')
 
     if workers <= 1:
