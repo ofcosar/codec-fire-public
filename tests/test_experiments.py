@@ -79,3 +79,17 @@ def test_separability(tables):
     assert 0 <= s['bayes_error_bound'] <= 0.5
     # the planted flicker should show up among the most separating features
     assert per['fisher'].iloc[0] > 1.0
+
+
+def test_report_tables(preds, tables, tmp_path):
+    from codecfire import report as R
+    within = preds[preds['train_encoder'] == preds['test_encoder']]
+    X.metrics_table(pd.concat([within, X.fuse(within)])).to_csv(tmp_path / 'within_metrics.csv', index=False)
+    X.metrics_table(preds).to_csv(tmp_path / 'cross_metrics.csv', index=False)
+    sep = pd.DataFrame([{'encoder': e, 'level': 'L2', **X.separability(tables[(e, 'L2')], F.feature_names(), 'fire')[1]}
+                        for e in ENCODERS])
+    sep.to_csv(tmp_path / 'separability.csv', index=False)
+    w = R.write_all(tmp_path, ['fire'], ['L2'])
+    assert {'within_fire_L2', 'sep_fire'} <= set(w) and any(k.startswith('cross_fire_L2') for k in w)
+    for tex in w.values():
+        assert tex.count(r'\begin{table}') == 1 and r'\bottomrule' in tex and '_' not in tex.split(r'\label')[0].replace(r'\_', '')
