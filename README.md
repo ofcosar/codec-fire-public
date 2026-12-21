@@ -29,3 +29,9 @@ See [docs/hevc_parser.md](docs/hevc_parser.md) and [docs/codec_parsers.md](docs/
 (`codecfire/features.py`), builds the clip table with fire/smoke targets and groups (one per recorded video, near-duplicates merged),
 saves grouped folds that every encoder and classifier reuses, runs the leakage checks, and trains a nested-CV RBF SVM baseline
 (`codecfire/dataset.py`, `codecfire/baseline.py`). See [docs/features.md](docs/features.md) and [docs/dataset_split.md](docs/dataset_split.md).
+
+## Classifiers and experiments
+
+[`notebooks/06_classifiers_experiments.ipynb`](notebooks/06_classifiers_experiments.ipynb) runs Gaussian Bayes, linear and RBF SVMs, an MLP and their fusion
+on notebook 05's saved folds. It also runs the within- and cross-encoder experiments (with optional per-encoder normalisation), clip-level McNemar tests,
+separability (Fisher, Bhattacharyya) and the parse-cost table (`codecfire/experiments.py`). See [docs/experiments.md](docs/experiments.md).
