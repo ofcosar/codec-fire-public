@@ -1,0 +1,173 @@
+"""Window features, leakage-free folds and the baseline SVM, on a small synthetic dataset.
+
+    python -m pytest tests/test_dataset_features.py -q
+
+Positive clips have a flickering, upward-moving patch on a slowly panning background (a crude stand-in for
+flame/smoke); negative clips only pan. Every clip is encoded with the study's own encoder settings
+(codecfire.encode) by each encoder that FFmpeg has and whose dump tool is built. Nothing here touches real data.
+"""
+
+import os
+import subprocess
+import sys
+
+import numpy as np
+import pandas as pd
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from codecfire import baseline as B  # noqa: E402
+from codecfire import dataset as D  # noqa: E402
+from codecfire import encode as E  # noqa: E402
+from codecfire import features as F  # noqa: E402
+
+W, H, FPS, SECONDS = 160, 128, 10, 4
+QP = {'libx265': 30, 'libvpx-vp9': 30, 'libaom-av1': 30, 'libsvtav1': 35, 'libvvenc': 32}
+DUMPS = {'hevc': 'tools/hevc/build/hevc_dump', 'vp9': 'tools/vp9/build/vp9_dump',
+         'av1': 'tools/av1/build/av1_dump', 'vvc': 'tools/vvc/build/vvc_dump'}
+
+
+def _available():
+    try:
+        out = subprocess.run([E.FFMPEG, '-hide_banner', '-encoders'], capture_output=True, text=True).stdout
+    except FileNotFoundError:
+        return []
+    return [e for e in QP if f' {e} ' in out and os.path.isfile(os.path.join(ROOT, DUMPS[E.ENCODERS[e]['codec']]))]
+
+
+ENCODERS = _available()
+pytestmark = pytest.mark.skipif(not ENCODERS, reason='no encoder with a built dump tool')
+
+
+def _frames(seed, positive):
+    rng = np.random.default_rng(seed)
+    bg = rng.integers(40, 200, size=(H + 64, W + 64), dtype=np.uint8)
+    bg = ((bg.astype(np.float32) + np.roll(bg, 1, 0) + np.roll(bg, 1, 1)) / 3).astype(np.uint8)  # smoother
+    for t in range(FPS * SECONDS):
+        y = bg[t // 2: t // 2 + H, 8: 8 + W].copy()        # slow downward pan
+        if positive:
+            ph, pw, x0, y0 = 40, 40, 60 + seed % 20, 60
+            patch = rng.integers(0, 255, size=(ph, pw), dtype=np.uint8)   # new texture every frame (flicker)
+            y[y0 - (t % 8): y0 - (t % 8) + ph, x0: x0 + pw] = patch       # moving upwards
+        yield y, np.full((H // 2, W // 2), 128, np.uint8), np.full((H // 2, W // 2), 128, np.uint8)
+
+
+def _source(path, seed, positive):
+    cmd = [E.FFMPEG, '-hide_banner', '-loglevel', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'yuv420p',
+           '-s', f'{W}x{H}', '-r', str(FPS), '-i', '-', '-c:v', 'ffv1', str(path)]
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    for y, u, v in _frames(seed, positive):
+        p.stdin.write(y.tobytes() + u.tobytes() + v.tobytes())
+    p.stdin.close()
+    assert p.wait() == 0
+
+
+N_CLIPS = 12          # 6 positive, 6 negative; clips 10 and 11 are re-encodes of clips 0 and 1 (near-duplicates)
+
+
+@pytest.fixture(scope='module')
+def synth(tmp_path_factory):
+    d = tmp_path_factory.mktemp('synthds')
+    raw = d / 'raw' / 'synth'
+    raw.mkdir(parents=True)
+    log = []
+    for i in range(N_CLIPS):
+        seed = i if i < 10 else i - 10
+        positive = seed % 2 == 0
+        rel = f'clip{i:02d}.mkv'
+        _source(raw / rel, seed, positive)
+        for enc in ENCODERS:
+            out_rel = f'synth/{enc}/L2/clip{i:02d}{E.ENCODERS[enc]["ext"]}'
+            out = d / 'encoded' / 'p' / out_rel
+            out.parent.mkdir(parents=True, exist_ok=True)
+            E.encode(raw / rel, out, enc, FPS, ('qp', QP[enc]), FPS)
+            log.append({'profile': 'p', 'dataset': 'synth', 'clip_id': rel, 'rel_path': rel,
+                        'label': 'positive' if positive else 'negative', 'subset': '', 'encoder': enc,
+                        'codec': E.ENCODERS[enc]['codec'], 'level': 'L2', 'out_rel_path': out_rel,
+                        'fps': FPS, 'frames': FPS * SECONDS})
+    stats = F.extract_all(log, d / 'encoded', d / 'features', window_s=1.0, workers=2)
+    return d, pd.DataFrame(log), stats
+
+
+def test_targets_rules():
+    t = D.targets('firesense', 'positive', 'flame')
+    assert t['fire'] == 1.0 and np.isnan(t['smoke'])
+    t = D.targets('kmu', 'negative', 'fire_like')
+    assert t == {'fire': 0.0, 'smoke': 0.0}
+    t = D.targets('flame2_clips', 'YN')
+    assert (t['fire'], t['smoke']) == (1.0, 0.0)
+    assert np.isnan(D.targets('mivia_fire', 'negative')['smoke'])     # negatives may contain smoke
+    assert D.source_group('flame2_clips', 'rgb/x', {'video': 3}) == 'flame2/video3'
+
+
+def test_windows_cover_clip_and_skip_intra(synth):
+    d, log, stats = synth
+    assert stats['failed'] == 0
+    for enc in ENCODERS:
+        w = pd.read_csv(F.windows_path(d / 'features', 'p', enc, 'L2'))
+        per_clip = w.groupby('rel_path')['win'].apply(list)
+        assert all(v == list(range(SECONDS)) for v in per_clip), per_clip
+        # GOP = 1 s = one window: each window has exactly one intra picture, which is left out
+        assert (w['n_inter'] == FPS - 1).all()
+        assert set(F.feature_names()) <= set(w.columns)
+        assert np.isfinite(w[F.feature_names()].to_numpy()).all()
+
+
+def test_resume_skips_done(synth):
+    d, log, _ = synth
+    again = F.extract_all(log.to_dict('records'), d / 'encoded', d / 'features')
+    assert again['done'] == 0 and again['skipped'] == len(log)
+
+
+def _labelled(d, log, merge=True):
+    clips = D.clip_table(log, {})
+    # 'synth' is not a real dataset, so targets() knows no rule for it: label fire from positive/negative
+    clips = clips.assign(fire=clips['label'].eq('positive').astype(float), smoke=np.nan)
+    thumbs = D.clip_thumbnails(clips, d / 'raw', E.FFMPEG, E.FFPROBE, n=8)
+    pairs = D.near_duplicates(thumbs, threshold=0.95)
+    if merge:
+        clips = D.merge_groups(clips, pairs)
+    folds = {'fire': D.make_folds(clips, 'fire', k=3, seed=0)}
+    win = pd.concat([pd.read_csv(F.windows_path(d / 'features', 'p', e, 'L2')) for e in ENCODERS])
+    return clips, pairs, folds, D.label_windows(win, clips, folds)
+
+
+def test_near_duplicates_found_and_merged(synth):
+    d, log, _ = synth
+    clips, pairs, folds, w = _labelled(d, log)
+    found = {frozenset((a, b)) for a, b in zip(pairs['a'], pairs['b'])}
+    assert frozenset(('synth/clip00.mkv', 'synth/clip10.mkv')) in found
+    assert frozenset(('synth/clip01.mkv', 'synth/clip11.mkv')) in found
+    g = dict(zip(clips['rel_path'], clips['group']))
+    assert g['clip00.mkv'] == g['clip10.mkv'] and g['clip01.mkv'] == g['clip11.mkv']
+    assert D.check_folds(w, clips, folds, pairs) == []
+
+
+def test_check_folds_catches_leaks(synth):
+    d, log, _ = synth
+    clips, pairs, folds, w = _labelled(d, log, merge=False)    # duplicates left in separate groups
+    probs = D.check_folds(w, clips, folds, pairs)
+    if any(folds['fire'][clips.set_index('rel_path').loc[a.split('/')[1], 'group']] !=
+           folds['fire'][clips.set_index('rel_path').loc[b.split('/')[1], 'group']]
+           for a, b in zip(pairs['a'], pairs['b'])):
+        assert any('near-duplicates' in p for p in probs)
+    # plant a leak: one window of clip00 moved to another fold for one encoder
+    bad = w.copy()
+    i = bad.index[(bad['rel_path'] == 'clip00.mkv')][0]
+    bad.loc[i, 'fold_fire'] = (bad.loc[i, 'fold_fire'] + 1) % 3
+    probs = D.check_folds(bad, clips, folds)
+    assert any('more than one fold' in p for p in probs)
+
+
+def test_baseline_learns_synthetic_task(synth):
+    d, log, _ = synth
+    clips, pairs, folds, w = _labelled(d, log)
+    tables = {(e, 'L2'): w[w['encoder'] == e] for e in ENCODERS}
+    res, preds = B.run_all(tables, F.feature_names(), tasks=('fire',), grid={'svc__C': [1, 10]})
+    assert len(res) == len(ENCODERS)
+    assert (res['clip_bal_acc'] >= 0.8).all(), res
+    # predictions of different encoders are paired by window id
+    ids = [set(preds[preds['encoder'] == e]['window_id']) for e in ENCODERS]
+    assert all(s == ids[0] for s in ids)

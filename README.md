@@ -22,3 +22,10 @@ See [docs/flame2_clips.md](docs/flame2_clips.md).
 `codec_features/` reads the encoded bitstreams with patched reference decoders (HEVC: libde265, VP9: libvpx, AV1: libaom, VVC: VVdeC) and puts block sizes, prediction modes, motion vectors, quantiser and residual information on a shared 8x8 grid.
 Build with `bash tools/<codec>/build.sh` (hevc, vp9, av1, vvc), test with `python -m pytest tests -q`.
 See [docs/hevc_parser.md](docs/hevc_parser.md) and [docs/codec_parsers.md](docs/codec_parsers.md).
+
+## Window features, leakage-free folds, baseline
+
+[`notebooks/05_features_split_baseline.ipynb`](notebooks/05_features_split_baseline.ipynb) parses the encoded bitstreams into 1 s window features
+(`codecfire/features.py`), builds the clip table with fire/smoke targets and groups (one per recorded video, near-duplicates merged),
+saves grouped folds that every encoder and classifier reuses, runs the leakage checks, and trains a nested-CV RBF SVM baseline
+(`codecfire/dataset.py`, `codecfire/baseline.py`). See [docs/features.md](docs/features.md) and [docs/dataset_split.md](docs/dataset_split.md).
