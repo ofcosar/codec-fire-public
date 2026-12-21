@@ -48,6 +48,7 @@ otherwise undo the balanced class weights when one class is rarer.
   direction. These are descriptive, computed on all windows of a table.
 * **Parse cost:** CPU ms per picture per encoder from `cpu_s` in notebook 05's `feature_log.csv` (dump tool + grid + statistics). Wall time (`parse_s`) also counts waiting for a shared core and for Drive. With `HOP_S` > `WINDOW_S`, only
   windowed pictures are put on the grid, so report the `hop_s` with the numbers.
+  The dump tools also reconstruct every picture, so this time includes full decoding: it is an upper bound on the cost of parsing, not evidence of a saving over decoding to pixels.
 
 ## Outputs (`results/<profile>/`)
 

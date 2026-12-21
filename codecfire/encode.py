@@ -296,6 +296,9 @@ def encoder_args(enc: str, gop: int, rate: tuple, presets: dict = PRESETS) -> li
     raise KeyError(enc)
 
 
+ENCODE_TIMEOUT_S = 3600      # one clip; a hanging encoder must not stop an overnight run
+
+
 def encode(src, dst, enc: str, gop: int, rate: tuple, fps, presets: dict = PRESETS, threads: int | None = None) -> dict:
     # '-r' before '-i' makes FFmpeg read the normalised clip as exactly `fps` frames per second, one
     # output frame per input frame. Without it FFmpeg can guess another rate from the MKV timestamps
@@ -307,11 +310,24 @@ def encode(src, dst, enc: str, gop: int, rate: tuple, fps, presets: dict = PRESE
         cmd += ['-threads', str(threads)]
     cmd += encoder_args(enc, gop, rate, presets)
     cmd += [dst]
-    t0 = time.time()
-    r = run(cmd)
-    dt = time.time() - t0
+    # An encoder that crashes (killed by a signal, no message) gets a second try, then one with a single thread.
+    crashed = []
+    for attempt in (cmd, cmd, cmd[:-1] + ['-threads', '1', dst]):
+        t0 = time.time()
+        r = run(attempt, timeout=ENCODE_TIMEOUT_S)
+        dt = time.time() - t0
+        if r.returncode == 0 and Path(dst).exists() and Path(dst).stat().st_size > 0:
+            cmd = attempt
+            break
+        crashed.append(r.returncode)
+        # ffmpeg itself reports ordinary errors with a message; those would only repeat
+        if r.stderr.strip() and r.returncode > 0 and r.returncode < 128:
+            break
+    else:
+        r.stderr = r.stderr or '(no message)'
     if r.returncode or not Path(dst).exists() or Path(dst).stat().st_size == 0:
-        raise RuntimeError(f'{enc} failed: {r.stderr.strip()[-2000:]}')
+        raise RuntimeError(f'{enc} failed (return codes {crashed}; negative = killed by that signal): '
+                           f'{r.stderr.strip()[-2000:]}')
     return {'encode_s': round(dt, 2), 'cmd': ' '.join(str(c) for c in cmd[1:])}
 
 
@@ -425,6 +441,17 @@ def _search_q(rate, known: dict, target: float, lo0: int, hi0: int, tol: float) 
         probes += 1
 
 
+def _estimate_q(known: dict, target: float, lo0: int, hi0: int, default: int) -> int:
+    """Quantiser for `target` read off the measured points (log-bitrate linear in the quantiser), without encoding."""
+    if len(known) < 2:
+        return min(max(default, lo0), hi0)
+    pts = sorted(known.items())
+    a, b = next(((p, q) for p, q in zip(pts, pts[1:]) if q[1] <= target), pts[-2:])
+    slope = math.log(a[1] / b[1]) / (b[0] - a[0])
+    q = a[0] + math.log(a[1] / target) / slope if slope > 0 else default
+    return min(max(int(round(q)), lo0), hi0)
+
+
 def calibrate_qp(norm_clips: list[dict], encoders, scratch, gop_seconds: float = 1.0,
                  anchor=ANCHOR_ENCODER, anchor_qps=ANCHOR_QPS, presets: dict = PRESETS, log=print,
                  cache_path=None, tol: float = 0.03) -> dict:
@@ -475,22 +502,29 @@ def calibrate_qp(norm_clips: list[dict], encoders, scratch, gop_seconds: float =
 
     targets = [kbps(anchor, q) for q in anchor_qps]
     table = {anchor: list(anchor_qps)}
+    estimated: dict[str, list] = {}         # levels whose search stopped on an encoder failure
     details = {anchor: {str(q): t for q, t in zip(anchor_qps, targets)}}
     for enc in encoders:
         if enc == anchor:
             continue
         lo0, hi0 = QP_RANGE[enc]
         qs = []
-        for t in targets:
-            qs.append(_search_q(lambda q: kbps(enc, q),
-                                {q: r for (e, q), r in cache.items() if e == enc}, t, lo0, hi0, tol))
+        for i, t in enumerate(targets):
+            measured = lambda: {q: r for (e, q), r in cache.items() if e == enc}
+            try:
+                qs.append(_search_q(lambda q: kbps(enc, q), measured(), t, lo0, hi0, tol))
+            except (RuntimeError, subprocess.TimeoutExpired) as ex:
+                # one crashing encoder must not stop the others: estimate this level and go on
+                qs.append(_estimate_q(measured(), t, lo0, hi0, anchor_qps[i]))
+                estimated.setdefault(enc, []).append(f'L{i + 1}')
+                log(f'WARNING: {enc} L{i + 1}: quantiser {qs[-1]} is estimated, not measured, because: {ex}')
         rates = sorted((q, r) for (e, q), r in cache.items() if e == enc)
         if any(r2 > r1 * 1.001 for (_, r1), (_, r2) in zip(rates, rates[1:])):
             log(f'WARNING: {enc} bitrate is not monotonic in q on this set: {rates}')
         table[enc] = qs
         details[enc] = {str(q): r for q, r in rates}
     return {'table': table, 'anchor': anchor, 'anchor_qps': list(anchor_qps),
-            'target_kbps': targets, 'details_kbps': details, 'calibration_seconds': total_s,
+            'estimated': estimated, 'target_kbps': targets, 'details_kbps': details, 'calibration_seconds': total_s,
             'gop_seconds': gop_seconds, 'presets': {k: presets[k] for k in table}}
 
 

@@ -75,7 +75,7 @@ def cost_table(cost: pd.DataFrame) -> str:
     c = cost.reset_index()
     c = c.groupby('encoder')['mean'].mean().rename(index=ENC_LABEL).to_frame('CPU ms / picture')
     c.index.name = 'Encoder'
-    return _table(c, 'Mean parse cost per picture (CPU time of dump tool, grid and window statistics).',
+    return _table(c, 'Mean parse cost per picture (CPU time of dump tool, grid and window statistics). The dump tools also decode the pictures fully, so this is an upper bound on parsing alone.',
                   'tab:cost', fmt='{:.0f}')
 
 

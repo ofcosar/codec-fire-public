@@ -32,9 +32,10 @@ For each channel, six statistics (`<channel>__<stat>`):
 
 The 95th percentile is there because fire and smoke usually cover only part of the picture. A frame-wide mean would wash them out.
 
-Window-wide statistics: `mv_vy_mean` (mean vertical motion, negative = upwards), `mv_coherence` (|mean vector| / mean |vector|),
+Window-wide statistics: `mv_vy_mean` (mean vertical motion of the content, negative = upwards), `mv_coherence` (|mean vector| / mean |vector|),
 `mv_moving_frac` (cells moving more than 0.5 px/frame), `mv_up_frac` (cells moving up more than 0.25 px/frame),
 `bpp_mean` and `bpp_cv` (coded bits per luma sample of the inter pictures, and their coefficient of variation).
+The parsers' vectors point from a block back to its match in an earlier picture, so they are the opposite of the motion of the content; `window_features` flips the sign.
 
 72 features in total. `qp` is **not** used by default. In fixed-QP mode it is almost constant within a bitstream, and between codecs it is on
 different scales (QP vs qindex), so it mainly tells the classifier which encoder or level it is looking at. `OPTIONAL_CHANNELS` lets you add it back.

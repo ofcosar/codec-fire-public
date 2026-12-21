@@ -145,6 +145,37 @@ def test_rerun_with_other_length_or_qp(raw, tmp_path):
     assert E.run_jobs(**kw, max_seconds=None, qp_table=table)['encoded'] == 1
 
 
+def test_crashing_encoder_does_not_stop_calibration(raw, tmp_path, monkeypatch):
+    """As on 2026-12-21, when libvvenc died without a message in the middle of the calibration."""
+    root, rows = raw
+    p = tmp_path / 'a.mkv'
+    info = E.normalise(root / 'synth' / 'pos' / 'a.avi', p, E.PROFILES['native1080'], max_seconds=1)
+    clips = [{'path': p, 'fps': info['fps'], 'frames': info['frames']}]
+    real, tries = E.run, []
+
+    def run(cmd, **kw):
+        cmd = [str(c) for c in cmd]
+        if 'libvpx-vp9' in cmd and '-crf' in cmd and 10 < int(cmd[cmd.index('-crf') + 1]) < 20:
+            tries.append(cmd)
+            return subprocess.CompletedProcess(cmd, -11, '', '')
+        return real(cmd, **kw)
+    monkeypatch.setattr(E, 'run', run)
+    lines = []
+    cal = E.calibrate_qp(clips, ['libx265', 'libvpx-vp9', 'libsvtav1'], tmp_path / 's', log=lines.append,
+                         cache_path=tmp_path / 'c.json')
+    assert len(cal['table']['libvpx-vp9']) == len(cal['table']['libsvtav1']) == 4
+    assert len(tries) >= 3 and '-threads' in tries[2]
+    assert 'libvpx-vp9' in cal['estimated'] and 'libsvtav1' not in cal['estimated']
+    assert any('-11' in l for l in lines)
+
+
+def test_estimate_q():
+    known = {12: 2254.1, 31: 146.3}
+    assert E._estimate_q(known, 1164.0, 0, 63, 22) == 17
+    assert E._estimate_q(known, 114.3, 0, 63, 37) == 33
+    assert E._estimate_q({}, 500, 0, 63, 27) == 27
+
+
 def test_middle_cut(raw, tmp_path):
     """The label describes the whole clip, so the cut is taken from its middle, unless the row has a frame range."""
     root, rows = raw
