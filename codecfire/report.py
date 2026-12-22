@@ -17,7 +17,8 @@ MODEL_LABEL = {'gauss_bayes': 'Gaussian Bayes', 'svm_linear': 'Linear SVM', 'svm
                'fusion_vote': 'Fusion (vote)', 'fusion_mean': 'Fusion (mean posterior)',
                'svm_rbf+encnorm': 'RBF SVM + enc. norm.', 'markov': 'Markov model', 'tcnn': 'Temporal CNN',
                'tcnn+encnorm': 'Temporal CNN + enc. norm.', 'fusion_all_vote': 'Fusion of all six (vote)',
-               'fusion_all_mean': 'Fusion of all six (mean posterior)', 'cnn_pixel': 'Pixel CNN (decoded pictures)'}
+               'fusion_all_mean': 'Fusion of all six (mean posterior)', 'cnn_pixel': 'Pixel CNN (decoded pictures)',
+               'resnet50_pixel': 'Pretrained ResNet-50 (decoded pictures)'}
 
 
 def _esc(s: str) -> str:
