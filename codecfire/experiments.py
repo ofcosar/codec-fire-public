@@ -30,28 +30,58 @@ def _pipe(step):
     return Pipeline([('scale', StandardScaler()), ('clf', step)])
 
 
-def _platt(svc):
-    from sklearn.calibration import CalibratedClassifierCV
-    return CalibratedClassifierCV(svc, method='sigmoid', cv=3, ensemble=False)
+class PlattSVM:
+    """A fitted SVM pipeline plus a sigmoid that turns its margin into a posterior for equal class priors.
+
+    The sigmoid is fitted on out-of-fold margins from grouped splits of the training part, so every margin comes from
+    an SVM that never saw that scene. (Splits that ignore the groups gave the linear SVM margins that say nothing about
+    a new scene: all its posteriors ended up near 0.5 and its decisions were close to random.) If the out-of-fold
+    margins do not rise with the class, the sigmoid is not usable and the SVM's own threshold (margin 0) decides."""
+    equal_prior = True
+
+    def __init__(self, svm, X, y, groups, cv):
+        from sklearn.base import clone
+        from sklearn.linear_model import LogisticRegression
+        oof = np.full(len(y), np.nan)
+        for tr, te in cv.split(X, y, groups):
+            if len(set(y[tr])) == 2:
+                oof[te] = clone(svm).fit(X[tr], y[tr]).decision_function(X[te])
+        ok = ~np.isnan(oof)
+        self.svm, self.a, self.b = svm, 1.0, 0.0
+        if len(set(y[ok])) == 2:
+            lr = LogisticRegression(C=1e6, class_weight='balanced').fit(oof[ok, None], y[ok])
+            if lr.coef_[0, 0] > 0:
+                self.a, self.b = float(lr.coef_[0, 0]), float(lr.intercept_[0])
+
+    def predict_proba(self, X):
+        z = np.clip(self.a * self.svm.decision_function(X) + self.b, -50, 50)
+        p = 1 / (1 + np.exp(-z))
+        return np.column_stack([1 - p, p])
 
 
 def model_zoo() -> Dict[str, Tuple[Callable, dict]]:
-    """name -> (factory, hyper-parameter grid). Every model gives predict_proba, which fusion needs."""
+    """name -> (factory, hyper-parameter grid). _fit gives every model predict_proba, which fusion needs."""
     from sklearn.naive_bayes import GaussianNB
     from sklearn.neural_network import MLPClassifier
     from sklearn.svm import SVC
 
     return {
         'gauss_bayes': (lambda: _pipe(GaussianNB()), {'clf__var_smoothing': [1e-9, 1e-6, 1e-3]}),
-        # SVM posteriors: Platt scaling fitted by internal 3-fold CV on the training part only
-        'svm_linear': (lambda: _pipe(_platt(SVC(kernel='linear', class_weight='balanced'))),
-                       {'clf__estimator__C': [0.01, 0.1, 1, 10]}),
-        'svm_rbf': (lambda: _pipe(_platt(SVC(kernel='rbf', class_weight='balanced'))),
-                    {'clf__estimator__C': [0.1, 1, 10, 100], 'clf__estimator__gamma': ['scale', 0.01, 0.001]}),
+        # SVM posteriors: see PlattSVM
+        'svm_linear': (lambda: _pipe(SVC(kernel='linear', class_weight='balanced')),
+                       {'clf__C': [0.01, 0.1, 1, 10]}),
+        'svm_rbf': (lambda: _pipe(SVC(kernel='rbf', class_weight='balanced')),
+                    {'clf__C': [0.1, 1, 10, 100], 'clf__gamma': ['scale', 0.01, 0.001]}),
         'mlp': (lambda: _pipe(MLPClassifier(hidden_layer_sizes=(64, 32), early_stopping=True, max_iter=500,
                                             random_state=0)),
                 {'clf__alpha': [1e-4, 1e-2, 1.0]}),
     }
+
+
+class _NoSplit:
+    """Too few groups for an inner split: PlattSVM then keeps the SVM's own threshold."""
+    def split(self, X, y, groups):
+        return []
 
 
 def _xy(w: pd.DataFrame, feature_cols, task):
@@ -67,20 +97,24 @@ def _znorm(X, ref):
 def _fit(factory, grid, X, y, groups, inner_k=3, scoring='balanced_accuracy'):
     from sklearn.model_selection import GridSearchCV, StratifiedGroupKFold
     n_inner = min(inner_k, *(len(set(groups[y == v])) for v in (0, 1)))
-    model = factory()
-    if grid and n_inner >= 2:
-        s = GridSearchCV(model, grid, cv=StratifiedGroupKFold(n_splits=n_inner), scoring=scoring, n_jobs=-1)
+    model, params = factory(), {}
+    cv = StratifiedGroupKFold(n_splits=n_inner) if n_inner >= 2 else None
+    if grid and cv:
+        s = GridSearchCV(model, grid, cv=cv, scoring=scoring, n_jobs=-1)
         s.fit(X, y, groups=groups)
-        return s.best_estimator_, s.best_params_
-    model.fit(X, y)
-    return model, {}
+        model, params = s.best_estimator_, s.best_params_
+    else:
+        model.fit(X, y)
+    if not hasattr(model, 'predict_proba'):
+        model = PlattSVM(model, X, y, groups, cv or _NoSplit())
+    return model, params
 
 
 def equal_prior(p, prior):
     """Posterior for equal class priors, from posteriors p of a model trained with P(class 1) = prior.
 
     Balanced accuracy weighs both classes equally, so the decision threshold should not depend on which class has
-    more training windows. Without this, Platt scaling undoes the SVMs' balanced class weights."""
+    more training windows. PlattSVM posteriors are already for equal priors."""
     a, b = p / prior, (1 - p) / (1 - prior)
     return a / (a + b)
 
@@ -152,7 +186,9 @@ def run(tables: Dict[Tuple[str, str], pd.DataFrame], feature_cols: Sequence[str]
                             if encoder_norm:
                                 ref, _ = _xy(wball[wball[fc].astype(int) != f], feature_cols, task)
                                 Xb = _znorm(Xb, ref)
-                            p = equal_prior(model.predict_proba(Xb)[:, 1], ya[tr].mean())
+                            p = model.predict_proba(Xb)[:, 1]
+                            if not getattr(model, 'equal_prior', False):
+                                p = equal_prior(p, ya[tr].mean())
                             out.append(pd.DataFrame({
                                 'level': lvl, 'task': task, 'model': name, 'train_encoder': a, 'test_encoder': b,
                                 'fold': f, 'window_id': wb['window_id'].to_numpy(), 'dataset': wb['dataset'].to_numpy(),

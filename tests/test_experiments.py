@@ -48,6 +48,23 @@ def test_equal_prior():
     assert np.allclose(X.equal_prior(np.array([0.1, 0.9]), 0.5), [0.1, 0.9])
 
 
+def test_platt_svm_uses_groups():
+    """Scenes differ by a large offset in a nuisance feature; the posterior must still separate the classes of new
+    scenes, and calibration without usable splits must fall back to the SVM's own threshold."""
+    rng = np.random.default_rng(0)
+    g = np.repeat(np.arange(24), 20)
+    y = (g % 2).astype(int)
+    A = np.column_stack([y * 2.0 + rng.normal(0, 1, len(g)), rng.normal(0, 3, 24)[g], rng.normal(0, 3, 24)[g]])
+    tr = g < 16
+    factory, grid = X.model_zoo()['svm_linear']
+    m, _ = X._fit(factory, grid, A[tr], y[tr], g[tr])
+    p = m.predict_proba(A[~tr])[:, 1]
+    assert ((p >= 0.5) == y[~tr]).mean() > 0.7 and p.max() - p.min() > 0.3
+    two = np.isin(g, (0, 1))                                     # one group per class: no inner split possible
+    m, params = X._fit(factory, grid, A[two], y[two], g[two])
+    assert params == {} and (m.a, m.b) == (1.0, 0.0)
+
+
 def test_common_windows():
     w = pd.DataFrame({'window_id': ['a', 'b', 'c'], 'dataset': 'd', 'rel_path': ['x', 'x', 'y']})
     t, cov = X.common_windows({('e1', 'L2'): w, ('e2', 'L2'): w.iloc[[1, 0]]})
