@@ -15,11 +15,13 @@ fits the feature scaling (nested CV). The test fold is used only for the predict
 | `svm_rbf` | RBF SVM, balanced class weights | C 0.1–100, γ scale/0.01/0.001 |
 | `mlp` | MLP 64-32, early stopping | α 1e-4, 1e-2, 1 |
 
-SVM posteriors come from Platt scaling (`CalibratedClassifierCV`, sigmoid, 3-fold) fitted on the training part only. That inner split is not
-grouped, so its probabilities can be a little overconfident. It never sees the test fold.
+SVM posteriors come from Platt scaling (`PlattSVM`): a sigmoid fitted on out-of-fold margins from **grouped** splits of the training part, with both classes
+weighted equally. It never sees the test fold. The first real run (2026-12-22) used splits that ignored the groups. For the linear SVM on fire that gave posteriors
+of almost exactly 0.5 for every window of some folds and near-random decisions (x265: clip balanced accuracy 0.52, against 0.65 with grouped calibration), so the
+calibration was changed and notebook 06 run again. The error was found from the posteriors and per-fold AUC, not by trying variants until the score rose; the RBF SVM
+changed by about 0.02.
 
-Posteriors are converted to **equal class priors** before the 0.5 threshold (`equal_prior`). Platt scaling learns the class mix of the training windows and would
-otherwise undo the balanced class weights when one class is rarer.
+The posteriors of the other models are converted to **equal class priors** before the 0.5 threshold (`equal_prior`), so all models use the same threshold rule.
 
 **Fusion** over the four classifiers of one encoder: `fusion_vote` (majority vote, a tie counts as positive) and `fusion_mean` (mean posterior ≥ 0.5).
 
