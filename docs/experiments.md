@@ -19,7 +19,7 @@ SVM posteriors come from Platt scaling (`PlattSVM`): a sigmoid fitted on out-of-
 weighted equally. It never sees the test fold. The first real run (2026-12-22) used splits that ignored the groups. For the linear SVM on fire that gave posteriors
 of almost exactly 0.5 for every window of some folds and near-random decisions (x265: clip balanced accuracy 0.52, against 0.65 with grouped calibration), so the
 calibration was changed and notebook 06 run again. The error was found from the posteriors and per-fold AUC, not by trying variants until the score rose; the RBF SVM
-changed by about 0.02.
+changed by about 0.02 on fire and smoke, and by up to 0.14 on `densesmoke`, which has only 29 clips (checked on x265 and VP9).
 
 The posteriors of the other models are converted to **equal class priors** before the 0.5 threshold (`equal_prior`), so all models use the same threshold rule.
 
