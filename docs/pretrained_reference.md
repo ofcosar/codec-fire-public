@@ -14,3 +14,9 @@ reference on the same windows, folds and tests. It only reads the results of not
 
 `pretrained_predictions.csv.gz`, `pretrained_metrics.csv`, `versus_pretrained.csv` (every model and encoder against it: exact McNemar and the scene-level test, Holm-corrected within each encoder, task and level; the
 small pixel CNN is one of the rows), `tex/pretrained_<task>_<level>.tex`. The features are cached in `features/<profile>/resnet50_<encoder>_<level>.npz`.
+
+The notebook stops if notebook 06 was run again after 07, because 07's table would then hold older results.
+
+## Checks so far
+
+Run outside Colab with the real weights on the 38 KMU clips (x265): clip-level balanced accuracy 0.79 for fire (16 scenes) and 0.65 for smoke (14 scenes). This only shows that the code works; no setting was changed after it.
