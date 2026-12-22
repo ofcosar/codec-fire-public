@@ -41,3 +41,6 @@ separability (Fisher, Bhattacharyya) and the parse-cost table (`codecfire/experi
 [`notebooks/07_sequence_models.ipynb`](notebooks/07_sequence_models.ipynb) adds a Markov model over block-partition symbols and a small temporal CNN (both on notebook 05's per-picture
 summaries), a small pixel CNN on decoded pictures as the reference, their fusion with notebook 06's classifiers, and the paired tests between them (`codecfire/seqmodels.py`).
 Needs a GPU runtime for the pixel CNN. See [docs/sequence_models.md](docs/sequence_models.md).
+
+Optional: [`notebooks/08_pretrained_reference.ipynb`](notebooks/08_pretrained_reference.ipynb) adds a frozen ImageNet ResNet-50 as a stronger pixel reference, separate from 07's results
+([docs/pretrained_reference.md](docs/pretrained_reference.md)).
