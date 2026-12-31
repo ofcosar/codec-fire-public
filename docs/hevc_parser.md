@@ -13,7 +13,7 @@ The input must be an Annex-B elementary stream (`-f hevc` in FFmpeg). For MP4/MK
 In Colab:
 
 ```
-!git clone https://github.com/ofcosar/codec-fire.git && cd codec-fire && bash tools/hevc/build.sh
+!git clone https://github.com/ofcosar/codec-fire-public.git && cd codec-fire-public && bash tools/hevc/build.sh
 ```
 
 ## Why libde265 (and not FFmpeg or HM)

@@ -26,7 +26,7 @@ MyDrive/codec-fire-data/
 | MIVIA Smoke | [MIVIA datasets](https://mivia.unisa.it/datasets) | "Creative Commons" (version not stated) | 919 MB, 149 videos, about 35 h | notebook downloads it (requests); manual fallback |
 | VisiFire | public page has only demo samples | to check | | ask Prof. Töreyin (ITÜ) |
 
-None of these files may be re-shared publicly. Keep `codec-fire-data` private and never commit data.
+None of these files may be re-shared publicly. Keep `codec-fire-data` private and never commit data. The features and results (numbers only, no frames) are shared at https://drive.google.com/drive/folders/19WuJb7L8gzoFzBLQc-oPx8CtC1NEDdbv.
 
 ### KMU Fire & Smoke
 
